@@ -16,9 +16,12 @@ import sstrhash
 TOKEN = re.compile(r'''(?P<comment>//[^\n]*)|(?P<str>"(?:[^"\\]|\\.)*")|(?P<raw>'(?:[^'\\]|\\.)*')'''
                    r'''|(?P<num>0[xX][0-9A-Fa-f]+|\$[0-9A-Fa-f]+|\d+\.\d*|\.\d+|\d+)|(?P<id>[A-Za-z_]\w*)'''
                    r'''|(?P<nl>\r?\n)|(?P<ws>[ \t\r\f\v]+)|(?P<op>.)''', re.S)
-TOKEN_CR = re.compile(r'''(?P<com>//[^\r\n]*)|(?P<str>"(?:[^"\\]|\\.)*")|(?P<raw>'(?:[^'\\]|\\.)*')'''
-                      r'''|(?P<num>0[xX][0-9A-Fa-f]+|\$[0-9A-Fa-f]+|\d+\.\d*|\.\d+|\d+)|(?P<id>[A-Za-z_]\w*)'''
-                      r'''|(?P<nl>\r\n|\n|\r)|(?P<ws>[ \t\f\v]+)|(?P<op>.)''', re.S)
+TOKEN_CR = re.compile(
+    r'''(?P<com>//[^\r\n]*(?:\r(?!\n)[^\r\n]*)*)|(?P<str>"(?:[^"\\]|\\.)*")|(?P<raw>'(?:[^'\\]|\\.)*')'''
+    r'''|(?P<num>0[xX][0-9A-Fa-f]+|\$[0-9A-Fa-f]+|\d+\.\d*|\.\d+|\d+)|(?P<id>[A-Za-z_]\w*)'''
+    r'''|(?P<nl>\r\n|\n|\r)|(?P<ws>[ \t\f\v]+)|(?P<op>.)''',
+    re.S,
+)
 _RX_BARE_CR = re.compile(r'\r(?!\n)')
 PIECE = re.compile(r'\\.|.', re.S)
 WORD_PIECE = re.compile(r'\\.|[A-Za-z0-9]+|.', re.S)
@@ -681,10 +684,11 @@ def main():
     rng.shuffle(raw_list)
     for k, c in enumerate(raw_list):
         raw_index[c] = k
+    arr_limit = int(arg('array-limit', VECTOR_CAP))
     if len(raw_list) > VECTOR_CAP:
         raise SystemExit('ERROR: %d distinct rawcodes exceed the cap of one vector' % len(raw_list))
 
-    n_str_vectors = max(1, (len(str_list) + VECTOR_CAP - 1) // VECTOR_CAP)
+    n_str_vectors = max(1, (len(str_list) + arr_limit - 1) // arr_limit)
     if fallback_fdf:
         def new_piece(hash_key):
             return fallback_fdf.pop(hash_key, None) or ger.new(10, 16)
@@ -696,13 +700,15 @@ def main():
         V_S = [new() for _ in range(n_str_vectors)]
         V_I, V_T, F_D, F_R, F_INI, F_NAME = new(), new(), new(), new(), new(), new()
         H_ALF, H_NAME = new(), new()
+    raw_arrays = [V_I] + [ger.new(10, 16) for _ in range((len(raw_list) - 1) // arr_limit)]
 
     def ref_s(c):
         k = str_index[c]
-        return '%s[%d]' % (V_S[k // VECTOR_CAP], k % VECTOR_CAP)
+        return '%s[%d]' % (V_S[k // arr_limit], k % arr_limit)
 
     def ref_r(c):
-        return '%s[%d]' % (V_I, raw_index[c])
+        k = raw_index[c]
+        return '%s[%d]' % (raw_arrays[k // arr_limit], k % arr_limit)
 
     unit_ = dict((c, piece_list(c, piece_rx)) for c in str_list)
     all_entries = {}
@@ -714,7 +720,7 @@ def main():
         for us in unit_.values():
             for pair in zip(us, us[1:]):
                 pairs[pair] += 1
-    slot = MODULUS - 2 - len(all_entries)
+    slot = min(MODULUS - 1, arr_limit) - 1 - len(all_entries)
     chosen = set(k for k, n in pairs.most_common(max(0, slot)) if n >= 3)
     pieces_of = {}
     for c, us in unit_.items():
@@ -860,7 +866,8 @@ def main():
         if li == li_endglobals_:
             for v in V_S:
                 out_l.append('string array %s' % v)
-            out_l.append('integer array %s' % V_I)
+            for v in raw_arrays:
+                out_l.append('integer array %s' % v)
             out_l.append('string array %s' % V_T)
             out_l.append('hashtable %s=InitHashtable()' % H_ALF)
             if name_table:
