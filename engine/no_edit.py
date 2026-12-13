@@ -1,5 +1,6 @@
 # The "not allowed to edit" marks of a map: a file inside the archive and a comment in the script (an old MPQ header signature is still read), read by the tools that respect them.
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -10,7 +11,8 @@ import re
 NAME = 'war3map.noedit'
 TEXT = ('The author of this map does not allow it to be edited. Tools that respect this mark do not unprotect, '
         'change or extract it.')
-SCRIPT_TEXT = 'Protected with DevoProtect. Do not edit.'
+SCRIPT_SHA256 = 'e3501f0debf1aa3e6bef3ef5e371313213502ad8c88a11de91dd93eca1bb653a'
+SCRIPT_LEN = 40
 SCRIPT_RX = re.compile(rb'--|//|["\']|\[')
 SCRIPT_NL_RX = re.compile(rb'[\r\n]')
 HEADER_SIZE = 0x54505644
@@ -56,7 +58,8 @@ def _after_long(data, opened):
 
 
 def _comment_signature(data, start, end):
-    if data[start + 2:end].strip(b' \t') != SCRIPT_TEXT.encode('ascii'):
+    body = data[start + 2:end].strip(b' \t')
+    if len(body) != SCRIPT_LEN or hashlib.sha256(body).hexdigest() != SCRIPT_SHA256:
         return False
     line = max(data.rfind(b'\n', 0, start), data.rfind(b'\r', 0, start)) + 1
     prefix = data[line:start]
