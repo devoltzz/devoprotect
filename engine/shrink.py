@@ -443,7 +443,7 @@ def _write(part, a, kept, group_of, plan, shift):
     return dict((g, w[1]) for g, w in written.items())
 
 
-def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progress):
+def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progress, swapped=()):
     import blp_huffman
     b, err = _open(part)
     if b is None:
@@ -471,6 +471,9 @@ def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progre
         if group_of[bi] in rewritten:
             if d != plan[group_of[bi]][1] or not blp_huffman.same_texture(data[bi], d):
                 return 'block %d (a rewritten texture) does not decode to the same pixels' % bi, None
+        elif group_of[bi] in swapped:
+            if d != plan[group_of[bi]][1]:
+                return 'block %d (the redone (attributes)) does not read back as written' % bi, None
         elif d != data[bi]:
             return 'block %d does not read back equal' % bi, None
     for bi in range(len(b.blocks)):
@@ -483,7 +486,8 @@ def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progre
         if r is None or r[1] not in keep:
             continue
         x, y = a.read(n, bi=r[1]), b.read(n, bi=r[1])
-        if x != y and not (group_of[r[1]] in rewritten and blp_huffman.same_texture(x, y)):
+        if x != y and not (group_of[r[1]] in rewritten and blp_huffman.same_texture(x, y)) and \
+                not (group_of[r[1]] in swapped and y == plan[group_of[r[1]]][1]):
             return '%s does not read back equal by its name' % n, None
     try:
         import stormlib_dll
@@ -825,6 +829,9 @@ def _shrink(path_in, path_out, options=None, progress=None):
         return _fail(res, 'The map could not be prepared (%s).' % (str(e) or type(e).__name__), t0)
     res.update({'size_before': len(a.d), 'sector_before': a.sector_size, 'sector_after': 512 << shift,
                 'encoder': cod, 'blp': blp})
+    attrs = _attributes_in_plan(a, kept, data, group_of, members, plan, rewritten, 512 << shift, cod) \
+        if rewritten else None
+    swapped = set([attrs['group']]) if attrs and attrs.get('group') is not None else set()
     part = _part(path_out)
     try:
         p('Writing the new map')
@@ -836,7 +843,7 @@ def _shrink(path_in, path_out, options=None, progress=None):
             res.update(state='nothing_to_do', seconds=round(time.time() - t0, 1))
             return res
         p('Checking the new map')
-        why, storm = _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, p)
+        why, storm = _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, p, swapped)
         if why:
             raise RuntimeError(why)
         os.replace(part, path_out)
@@ -844,13 +851,61 @@ def _shrink(path_in, path_out, options=None, progress=None):
         if os.path.exists(part):
             os.remove(part)
         return _fail(res, 'The check of the new map failed (%s).' % (str(e) or type(e).__name__), t0)
-    if rewritten:
+    if attrs is not None:
+        res['attributes'] = {'state': 'redone' if attrs['files'] else 'nothing_to_do', 'files': attrs['files']}
+    elif rewritten:
         res['attributes'] = _redo_attributes(path_out, p)
         if res['attributes'].get('state') == 'redone':
             res['size_after'] = os.path.getsize(path_out)
     res.update(state='done', checked=len(kept), stormlib=storm, seconds=round(time.time() - t0, 1))
     p('Done')
     return res
+
+
+def _attributes_in_plan(a, kept, data, group_of, members, plan, rewritten, sector, cod):
+    import mpqadd
+    import zlib
+    try:
+        r = a.find('(attributes)')
+    except Exception:
+        return None
+    if r is None or r[1] not in data:
+        return None
+    ab = r[1]
+    g = group_of[ab]
+    if len(members[g]) != 1 or g in rewritten:
+        return None
+    old = data[ab]
+    if not old or len(old) < 8:
+        return None
+    version, flags = struct.unpack_from('<II', old)
+    if version != 100 or flags & ~0xF:
+        return None
+    per = 4 * bool(flags & 1) + 8 * bool(flags & 2) + 16 * bool(flags & 4)
+    n_old = next((n for n in range(len(a.blocks) + 1)
+                  if 8 + n * per + ((n + 7) // 8 if flags & 8 else 0) == len(old)), None)
+    if n_old is None:
+        return None
+    if not flags & 1:
+        return {'group': None, 'files': 0}
+    swaps = []
+    for bi in kept:
+        if bi == ab or bi >= n_old:
+            continue
+        stored = struct.unpack_from('<I', old, 8 + 4 * bi)[0]
+        if stored == 0:
+            continue
+        final = plan[group_of[bi]][1]
+        if zlib.crc32(final) & 0xFFFFFFFF != stored:
+            swaps.append((bi, final))
+    if not swaps:
+        return {'group': None, 'files': 0}
+    new = mpqadd.attributes_with(old, len(a.blocks), swaps)
+    if new is None or len(new) != len(old):
+        return None
+    b, fl = _pack({0: new}, sector, cod, None, _nothing)[0]
+    plan[g] = (('packed', b, fl), new)
+    return {'group': g, 'files': len(swaps)}
 
 
 def _redo_attributes(path_out, p):
