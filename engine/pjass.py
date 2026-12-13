@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 
 PJASS_NAME = 'pjass' if sys.platform.startswith('linux') else 'pjass.exe'
@@ -23,17 +24,49 @@ def default_ref(root=None):
 
 
 def prepare(origin, fname, tmp):
+    dst, n, _sha = _prepare_copy(origin, fname, tmp)
+    return dst, n
+
+
+_PREPARED = {}
+IDLE_NS = 3 * 10 ** 9
+
+
+def _prepared(origin):
+    try:
+        st = os.stat(origin)
+    except OSError:
+        return None
     if not os.path.isfile(origin):
-        return None, 0
-    txt = open(origin, 'rb').read()
+        return None
+    hash_key = (os.path.normcase(os.path.abspath(origin)), st.st_size, st.st_mtime_ns)
+    done = _PREPARED.get(hash_key)
+    if done is not None:
+        return done
+    with open(origin, 'rb') as f:
+        txt = f.read()
     if txt.startswith(b'\xef\xbb\xbf'):
         txt = txt[3:]
     txt = txt.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+    done = (txt, hashlib.sha1(txt).hexdigest())
+    if len(txt) <= (8 << 20) and time.time_ns() - st.st_mtime_ns > IDLE_NS:
+        if len(_PREPARED) >= 8:
+            _PREPARED.pop(next(iter(_PREPARED)))
+        _PREPARED[hash_key] = done
+    return done
+
+
+def _prepare_copy(origin, fname, tmp):
+    done = _prepared(origin)
+    if done is None:
+        return None, 0, None
+    txt, sha = done
     if not os.path.isdir(tmp):
         os.makedirs(tmp)
     dst = os.path.join(tmp, fname)
-    open(dst, 'wb').write(txt)
-    return dst, txt.count(b'\n') + 1
+    with open(dst, 'wb') as f:
+        f.write(txt)
+    return dst, txt.count(b'\n') + 1, sha
 
 
 def _opt(argv, fname, default_value=None):
@@ -50,13 +83,24 @@ RX_TOTAL = re.compile(r'(?:failed with|Parse failed:) (\d+) errors?')
 MAX_TIME = 600
 
 
-def compiles(paths, pjass=None, tmp=None):
+def _relative_paths(paths, tmp):
     if tmp:
         paths = [os.path.relpath(c, tmp) if os.path.dirname(os.path.abspath(c)) == os.path.abspath(tmp) else c
                  for c in paths]
-    hash_key = _cache_key(paths, pjass, tmp)
+    return list(paths)
+
+
+def compiles(paths, pjass=None, tmp=None, _shas=None):
+    paths = _relative_paths(paths, tmp)
+    hash_key = _cache_key(paths, pjass, tmp, _shas)
     if hash_key is not None and hash_key in _CACHE:
         return copy.deepcopy(_CACHE[hash_key])
+    res = _execute_once(paths, pjass, tmp)
+    _guard(hash_key, res)
+    return res
+
+
+def _execute_once(paths, pjass, tmp):
     try:
         r = subprocess.run([exe(pjass)] + list(paths), capture_output=True, text=True, errors='replace', cwd=tmp,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=MAX_TIME)
@@ -76,23 +120,34 @@ def compiles(paths, pjass=None, tmp=None):
         if m and int(m.group(1)) > 0:
             error_list.append(
                 '%s error(s) IGNORED by the pragma //# +nosemanticerror: the game does not know the pragma and refuses'
-                'the script (step 0d, common/kk/typecast.py, rewrites the functions)' % m.group(1)
+                'the script (step 0d, typecast.py, rewrites the functions)' % m.group(1)
             )
-    res = {'rc': r.returncode, 'line_list': line_list, 'error_list': error_list, 'warnings': warnings, 'others': others,
-           'total': max(totals) if totals else None}
+    return {
+        'rc': r.returncode,
+        'line_list': line_list,
+        'error_list': error_list,
+        'warnings': warnings,
+        'others': others,
+        'total': max(totals) if totals else None,
+    }
+
+
+def _guard(hash_key, res):
     if hash_key is not None:
         if len(_CACHE) >= 16:
             _CACHE.pop(next(iter(_CACHE)))
         _CACHE[hash_key] = copy.deepcopy(res)
-    return res
 
 
 _CACHE = {}
 
 
-def _cache_key(paths, pjass, tmp):
+def _cache_key(paths, pjass, tmp, shas=None):
     pieces = [exe(pjass)]
-    for c in paths:
+    for i, c in enumerate(paths):
+        if shas is not None and shas[i] is not None:
+            pieces.append((c, shas[i]))
+            continue
         p = c if os.path.isabs(c) or not tmp else os.path.join(tmp, c)
         try:
             with open(p, 'rb') as f:
