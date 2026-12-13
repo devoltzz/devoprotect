@@ -1,6 +1,7 @@
 # Reads the whole structure of an MDX model, versions 800 to 1800.
 import re
 import struct
+import sys
 
 import mdxcheck
 
@@ -27,6 +28,8 @@ NODE_AFTER = (b'LITE', b'ATCH', b'PREM', b'PRE2', b'RIBB', b'CORN')
 NODE_SIZE = 96
 HI_MASK = 0xFF000000
 _TAGS_RX = re.compile(b'|'.join(t.encode() for t in sorted(TRACKS)))
+_TAGS_AT = re.compile(b'(?=' + _TAGS_RX.pattern + b')')
+_LITTLE = sys.byteorder == 'little' and struct.calcsize('i') == 4
 
 
 class Track(object):
@@ -91,7 +94,12 @@ def _chain(m, pos, end, owner, allowed=None, commit=True, dead=None):
         last = pos + 16 + count * stride
         if count > 0x1000000 or last > end:
             break
-        frames = [struct.unpack_from('<i', d, pos + 16 + i * stride)[0] for i in range(count)]
+        if not count:
+            frames = []
+        elif _LITTLE:
+            frames = memoryview(d)[pos + 16:last].cast('i')[::stride // 4].tolist()
+        else:
+            frames = [struct.unpack_from('<i', d, pos + 16 + i * stride)[0] for i in range(count)]
         out.append(Track(tag, pos, last, count, interp, gseq, words, kind, frames, owner))
         pos = last
     if commit:
@@ -120,7 +128,8 @@ def _tail_tracks(m, lo, end, owner, allowed=None, candidates=()):
         return True
     import itertools
     dead = set()
-    for off in itertools.chain(candidates, range(0, end - lo - 15)):
+    tags_at = (p - lo for p in (x.start() for x in _TAGS_AT.finditer(d, lo, end)) if p + 16 <= end)
+    for off in itertools.chain(candidates, tags_at):
         p = lo + off
         if p + 16 > end or p in dead:
             continue
