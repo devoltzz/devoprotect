@@ -471,10 +471,19 @@ def _unquoted(v):
 LEVEL_MAX = 10000
 
 
-def _raw_ini(raw):
+_INI_SECTION = re.compile(br'(?m)^\[([^\]\r\n]+)\][ \t]*\r?$')
+
+
+def _repeated_section(raw):
+    ids = _INI_SECTION.findall(raw)
+    return len(ids) != len(set(ids))
+
+
+def _raw_ini(raw, first=False):
     if raw[:3] == b'\xef\xbb\xbf':
         raw = raw[3:]
-    nat = slk.native_ini(raw, quoted=False, lowercase_names=True) if hasattr(slk, 'native_ini') else None
+    first = first and _repeated_section(raw)
+    nat = slk.native_ini(raw, quoted=False, lowercase_names=True) if hasattr(slk, 'native_ini') and not first else None
     if nat is not None:
         return nat
     txt = raw.decode('utf-8', 'surrogateescape')
@@ -491,7 +500,10 @@ def _raw_ini(raw):
         if cur is None or '=' not in ln:
             continue
         k, v = ln.split('=', 1)
-        cur[k.strip().lower()] = v.strip()
+        if first:
+            cur.setdefault(k.strip().lower(), v.strip())
+        else:
+            cur[k.strip().lower()] = v.strip()
     return out
 
 
@@ -583,7 +595,9 @@ class GameBase(object):
 
     def resolve_locale(self, details):
         c = 'war3.w3mod:_locales\\%s.w3mod:%s' % (self.locale, details.replace('/', '\\').lower())
-        return c if self._has(c) else None
+        if self._has(c):
+            return c
+        return None if self._has_locales() else self.resolve(details)
 
     def _names(self, default_value, locale=False):
         details = default_value.replace('/', '\\').lower()
@@ -606,7 +620,15 @@ class GameBase(object):
                 rest = k[len(pre):]
                 if ':' not in rest and fnmatch.fnmatchcase(rest, details):
                     name_list.add(rest)
+        if locale and not name_list and not self._has_locales():
+            return self._names(default_value)
         return sorted(name_list)
+
+    def _has_locales(self):
+        ks = _sorted_names(self.casc.file_set)
+        pre = 'war3.w3mod:_locales\\'
+        i = bisect.bisect_left(ks, pre)
+        return i < len(ks) and ks[i].startswith(pre)
 
     def read_data(self, cpath):
         self.read_count.append(cpath)
@@ -674,7 +696,7 @@ class GameBase(object):
         for cpath in sources:
             if cpath is None:
                 continue
-            for sid, sec in _raw_ini(self.read_data(cpath)).items():
+            for sid, sec in _raw_ini(self.read_data(cpath), not self._has_locales()).items():
                 if sid not in ids:
                     continue
                 dst = tab[sid]
