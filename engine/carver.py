@@ -77,6 +77,8 @@ def identify(b, w3e_dims=None):
         return 'war3map.doo', '.doo', 'doo'
     if c4 == b'MDLX':
         return None, '.mdx', 'mdx'
+    if c4 == b'MDX2' and len(b) >= 0xa0 and struct.unpack_from('<I', b, 8)[0] == 0xa0:
+        return None, '.mdx', 'mdx2'
     if c4 in (b'BLP1', b'BLP2'):
         try:
             w, hh = struct.unpack_from('<II', b, 12)
@@ -84,6 +86,8 @@ def identify(b, w3e_dims=None):
             w = hh = 0
         return None, '.blp', 'blp_%dx%d' % (w, hh)
     if c4 == b'RIFF':
+        if bytes(b[8:12]) == b'WEBP':
+            return None, '.webp', 'webp'
         return None, '.wav', 'wav'
     if c4[:3] == b'ID3' or c4[:2] in (b'\xff\xfb', b'\xff\xf3', b'\xff\xf2'):
         return None, '.mp3', 'mp3'
@@ -144,7 +148,9 @@ def identify(b, w3e_dims=None):
             return '(attributes)', '.bin', 'attributes'
         try:
             import inflated_counts
-            for fname in ('war3map.w3r', 'war3map.w3c', 'war3map.w3s', 'war3map.imp'):
+            nu = n & 0xFFFFFFFF
+            for fname in (('war3map.w3r', 'war3map.w3c', 'war3map.w3s', 'war3map.imp') if 1 <= nu <= len(b) - 8
+                          else ()):
                 try:
                     x = inflated_counts._READERS[fname](b)
                 except Exception:
