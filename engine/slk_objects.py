@@ -10,8 +10,6 @@ INT_TYPES = frozenset(('bool', 'int', 'attackBits', 'channelFlags', 'channelType
                        'spellDetail', 'stackFlags', 'teamColor', 'versionFlags', 'techAvail'))
 USE = {'unit': ('useunit', 'usehero', 'usebuilding', 'usecreep'), 'item': ('useitem',), 'ability': ()}
 RX_LEVEL = re.compile(r'^(.*?)(\d+)$')
-
-
 def _objetos():
     import objects
     return objects
@@ -221,7 +219,9 @@ def _mods_of(species, cols, meta, row, cru_row, base_row, base_cru, rep, code=No
                 btext = theirs[idx] if idx < len(theirs) else ''
             tipo = _tipo(mtype, part)
             if base_row is not None and _equal(part, btext, tipo):
-                continue
+                if not (levels is not None and level > _levels(base_row, None) and (btext is None or btext == '')
+                        and level >= 2):
+                    continue
             out.append((code, tipo, level, data, _value(tipo, part, (meta[code].get('slk') or '') == 'Profile')))
     final = []
     taken = set()
