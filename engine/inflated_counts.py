@@ -551,11 +551,14 @@ def _num(t):
 
 RX_LITERAL_HEX = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\n]*|\'[^\'\n]*\'|(?<![\w.$])(?:\$|0[xX])([0-9A-Fa-f]+)\b')
 _ID_LETTERS = frozenset(b'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz')
+_last = [None, None]
 
 
 def flat_literals(body_text):
     if '$' not in body_text and '0x' not in body_text and '0X' not in body_text:
         return body_text
+    if _last[0] is body_text or (_last[0] is not None and len(_last[0]) == len(body_text) and _last[0] == body_text):
+        return _last[1]
 
     def swap(m):
         if m.group(1) is None:
@@ -566,7 +569,8 @@ def flat_literals(body_text):
             return "'%s'" % b.decode('ascii')
         return str(v)
 
-    return RX_LITERAL_HEX.sub(swap, body_text)
+    _last[:] = [body_text, RX_LITERAL_HEX.sub(swap, body_text)]
+    return _last[1]
 
 
 def _var_name(fname, prefix=''):
