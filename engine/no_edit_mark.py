@@ -3,9 +3,10 @@ import hashlib
 import os
 import struct
 
-from no_edit import HEADER_SIZE, NAME, SCRIPT_TEXT, content, map_script_entry, of_archive, read, script_marked
+from no_edit import HEADER_SIZE, NAME, content, map_script_entry, of_archive, read, script_marked
 
 
+SCRIPT_TEXT = 'Protected with DevoProtect. Do not edit.'
 FREE, DELETED = 0xFFFFFFFF, 0xFFFFFFFE
 
 
