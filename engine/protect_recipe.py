@@ -1261,6 +1261,7 @@ def _recipe(
                     '--verification=' + os.path.join(tmp, 'obfuscate_check.lua'),
                     '--short-names',
                 ]
+                + (['--array-limit=8190'] if not ep or ep['band'] != '1.30+' else [])
                 + (['--keep_names=' + ','.join(keep_for_obfuscator)] if keep_for_obfuscator else []),
                 verbose,
             )
