@@ -327,10 +327,8 @@ def run_job(job, emit):
         import traceback
         emit({'type': 'error', 'message': str(e) or type(e).__name__, 'trace': traceback.format_exc(limit=8)})
         return {'ok': False}
-    reuse = report_reuse(report)
-    if reuse:
-        reuse = dict((k, v) for k, v in reuse.items() if k not in ('no_reuse', 'hash_key'))
-    resultado = {
+    reuse = page_reuse(report_reuse(report))
+    job_result = {
         'ok': bool(report.get('ok')),
         'out': out_path,
         'seconds': round(time.time() - t0, 1),
@@ -342,21 +340,21 @@ def run_job(job, emit):
         'bytes_in': os.path.getsize(map_path),
         'bytes_out': os.path.getsize(out_path) if os.path.isfile(out_path) else None,
     }
-    if resultado['ok'] and resultado['key'] and job.get('vault', True):
+    if job_result['ok'] and job_result['key'] and job.get('vault', True):
         try:
-            resultado['vault'] = vault_record(out_path, map_path, resultado)
+            job_result['vault'] = vault_record(out_path, map_path, job_result)
         except OSError:
-            resultado['vault'] = None
+            job_result['vault'] = None
 
-    emit(dict(resultado, type='result'))
-    return resultado
+    emit(dict(job_result, type='result'))
+    return job_result
 
 
-def vault_record(out_path, map_path, resultado):
+def vault_record(out_path, map_path, job_result):
     import hashlib
     import json
     vault = os.path.join(os.path.dirname(os.path.abspath(out_path)), 'devoprotect_keys.json')
-    key = resultado.get('key')
+    key = job_result.get('key')
     if not os.path.isfile(key):
         return None
     h = hashlib.sha256()
@@ -365,9 +363,9 @@ def vault_record(out_path, map_path, resultado):
             h.update(b)
     entry = {'map': os.path.basename(map_path), 'out': os.path.basename(out_path),
              'version': VERSION or '', 'sha256': _sha_file(map_path), 'key': os.path.basename(key),
-             'key_sha256': h.hexdigest(), 'bytes': resultado.get('bytes_out'),
-             'reused': (resultado.get('reuse') or {}).get('reused'),
-             'of_key': (resultado.get('reuse') or {}).get('in_key'),
+             'key_sha256': h.hexdigest(), 'bytes': job_result.get('bytes_out'),
+             'reused': (job_result.get('reuse') or {}).get('reused'),
+             'of_key': (job_result.get('reuse') or {}).get('of_key'),
              'when': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     try:
         with open(vault, encoding='utf-8') as f:
@@ -603,7 +601,7 @@ def folder_report(maps, out):
             reuse = m.get('reuse') or {}
             extra = ''
             if reuse:
-                extra = '; reused %d of %d old IDs' % (reuse.get('reused', 0), reuse.get('in_key', 0))
+                extra = '; reused %d of %d old IDs' % (reuse.get('reused', 0), reuse.get('of_key', 0))
             lines.append(('info', 'ok  %s: %s -> %s bytes (%ss)%s%s' % (
                 m['name'], m['bytes_in'], m.get('bytes_out'), m.get('seconds'),
                 '; key: %s' % os.path.basename(m['key']) if m.get('key') else '', extra)))
@@ -648,6 +646,13 @@ def report_key(report):
         (p.get('hash_key') for p in report.get('steps', []) if p.get('step') == 'shuffle' and p.get('status') == 'ok'),
         None,
     )
+
+
+def page_reuse(reuse):
+    if not reuse:
+        return reuse
+    return {'reused': reuse.get('reused', 0), 'of_key': reuse.get('in_key', 0),
+            'new_ids': reuse.get('new_drawn', 0)}
 
 
 def report_reuse(report):
