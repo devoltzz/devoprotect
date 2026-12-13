@@ -93,11 +93,11 @@ def _subst(e, mapping):
     return e
 
 
-def _run(script, libs, budget, seconds, early, record):
+def _run(script, libs, budget, seconds, early, record, tree=None):
     import jass_eval
     if sys.getrecursionlimit() < 20000:
         sys.setrecursionlimit(20000)
-    it = jass_eval.Interpreter(script, jass_eval.libraries() if libs is None else libs, budget, seconds)
+    it = jass_eval.Interpreter(script, jass_eval.libraries() if libs is None else libs, budget, seconds, tree=tree)
     jass_eval._handle_natives(it.native_types)
     it.stopped = None
     saved = {}
@@ -155,7 +155,7 @@ def file_names(text, budget=600000, seconds=15.0, early=5.0, libs=None, deadline
     record = []
     it = None
     try:
-        it = _run(text.encode('latin-1'), libs, budget, seconds, early, record)
+        it = _run(text.encode('latin-1'), libs, budget, seconds, early, record, tree)
     except Exception as e:
         run = {'error': str(e)}
     else:
@@ -192,15 +192,16 @@ def file_names(text, budget=600000, seconds=15.0, early=5.0, libs=None, deadline
             return
         ground.append((expr, native, kind, fname, line, how))
 
-    for f in tree.functions:
-        for c in (n for n in jass_ast.walk(f) if type(n) is jass_ast.Call):
+    calls = [(f, [n for n in jass_ast.walk(f) if type(n) is jass_ast.Call]) for f in tree.functions]
+    for f, fcalls in calls:
+        for c in fcalls:
             for idx, kind in FILE_ARGUMENTS.get(c.name, ()):
                 if idx < len(c.args) and c.name not in funcs:
                     classify(c.args[idx], f.name, c.name, kind, c.line or f.line, 'computed', 0)
     sites = {}
     if templates:
-        for f in tree.functions:
-            for c in (n for n in jass_ast.walk(f) if type(n) is jass_ast.Call):
+        for f, fcalls in calls:
+            for c in fcalls:
                 if c.name in funcs and c.name != f.name:
                     sites.setdefault(c.name, []).append((f.name, c))
     done = set()
