@@ -1,4 +1,5 @@
 # Parses JASS into a syntax tree that keeps every literal and comment.
+import collections
 import contextlib
 import gc
 import os
@@ -12,13 +13,15 @@ KEYWORDS = frozenset((
     'nothing', 'local', 'array', 'set', 'call', 'if', 'then', 'elseif', 'else', 'endif', 'loop', 'endloop',
     'exitwhen', 'return', 'debug', 'and', 'or', 'not', 'true', 'false', 'null'))
 
+_COMMENT = r'//[^\r\n]*+(?:\r(?!\n)[^\r\n]*+)*+'
 _TOKEN_BODY = (r'[A-Za-z_][A-Za-z0-9_]*+|[(),]|\r\n?|\n|[=!<>]=|<comment>[-+*/<>=\[\]]'
                r'|0[xX][0-9A-Fa-f]++|\$[0-9A-Fa-f]++|[0-9]++\.[0-9]*+|\.[0-9]++|[0-9]++'
                r'|"[^"\\]*+(?:\\.[^"\\]*+)*+"|' r"'[^'\\]*+(?:\\.[^'\\]*+)*+'" r'|[^ \t\N{BYTE ORDER MARK}]')
-_TOKEN_RE = re.compile(r'[ \t\N{BYTE ORDER MARK}]*+(' + _TOKEN_BODY.replace('<comment>', r'//[^\r\n]*+|') + ')',
+_TOKEN_RE = re.compile(r'[ \t\N{BYTE ORDER MARK}]*+(' + _TOKEN_BODY.replace('<comment>', _COMMENT + '|') + ')',
                        re.S)
-_CANON_RE = re.compile(r'(?:[ \t\N{BYTE ORDER MARK}]++|//[^\r\n]*+)*+(' + _TOKEN_BODY.replace('<comment>', '') + ')',
-                       re.S)
+_CANON_RE = re.compile(
+    r'(?:[ \t\N{BYTE ORDER MARK}]++|' + _COMMENT + r')*+(' + _TOKEN_BODY.replace('<comment>', '') + ')', re.S
+)
 _NL = frozenset(('\n', '\r\n', '\r'))
 _EOF = '\x00<eof>'
 _BOM = '\N{BYTE ORDER MARK}'
@@ -1497,6 +1500,9 @@ def parse(text, vjass=False):
                 return _VParser(vjass_preprocess(text)).script()
     except RecursionError:
         raise JassSyntaxError(1, 'the script nests deeper than this parser follows')
+
+
+_SHARED = collections.OrderedDict()
 
 
 NATIVE_MIN = 16384
