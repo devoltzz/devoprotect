@@ -560,7 +560,7 @@ def game_cases_warning(cases):
     pieces = ['%d %s' % (cases[k], t) for k, t in GAME_CASES if cases.get(k)]
     if not pieces:
         return ''
-    return 'what only the game decides (the in-game probe measures it; none of it was changed): ' + '; '.join(pieces)
+    return 'what only the game decides (measured in game; none of it was changed): ' + '; '.join(pieces)
 
 
 def converte(body_text, ref=None, log=print):
