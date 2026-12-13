@@ -1492,7 +1492,7 @@ class _LuaFlow:
         self.skip(b'}')
         return sources
 
-    def resultado(self):
+    def result(self):
         for fname, args in self.calls:
             for fid, params in self.defs.get(fname, ()):
                 for k, p in enumerate(params):
@@ -1540,7 +1540,7 @@ def _lua_rawcodes(t):
         while script_flow.tok() is not None:
             script_flow.block_entry()
             script_flow.i += 1
-        return script_flow.resultado()
+        return script_flow.result()
     except RecursionError:
         return set(ids)
 
