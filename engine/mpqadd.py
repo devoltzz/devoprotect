@@ -136,7 +136,28 @@ def attributes_with(data_bytes, n_blocks, replacements):
         bytes(patch)
 
 
-def _update_attributes(path, repl, to_delete, all_entries, log):
+def attributes_in_force(data_bytes, n_blocks):
+    if not data_bytes or len(data_bytes) < 8:
+        return False
+    version_num, flags = struct.unpack_from('<II', data_bytes)
+    if version_num != 100 or flags & ~0xF:
+        return False
+    by = 4 * bool(flags & ATTR_CRC32) + 8 * bool(flags & ATTR_FILETIME) + 16 * bool(flags & ATTR_MD5)
+    return len(data_bytes) == 8 + n_blocks * by + ((n_blocks + 7) // 8 if flags & ATTR_PATCH else 0)
+
+
+def _attributes_before(path):
+    import mpqread
+    try:
+        a = mpqread.Archive(path)
+        if a.find(ATTRIBUTES) is None:
+            return None
+        return attributes_in_force(a.read(ATTRIBUTES), len(a.blocks))
+    except Exception:
+        return False
+
+
+def _update_attributes(path, repl, to_delete, all_entries, log, was_valid=True):
     name_list = set(n.replace('/', '\\').lower() for n, _d in repl) | set(
         n.replace('/', '\\').lower() for n in to_delete
     )
@@ -158,12 +179,14 @@ def _update_attributes(path, repl, to_delete, all_entries, log):
         if r is not None:
             block_list.append(r[1] if isinstance(r, tuple) else r)
         replacements += [(b, bytes(file_data_bytes)) for b in dict.fromkeys(block_list)]
-    new = attributes_with(data_bytes, len(a.blocks), replacements)
+    new = attributes_with(data_bytes, len(a.blocks), replacements) if was_valid else None
     del a
     with open(path, 'r+b') as f:
         if new is None:
             log(
                 'mpqadd: the (attributes) does not read as StormLib writes it; it is removed (out of date, the game refuses the map)'
+                if was_valid
+                else 'mpqadd: the game ignored the (attributes) of the map (the size of another table); it leaves'
             )
             return _add_to_open_file(f, path, [], [ATTRIBUTES], False, False, False, log, None, None, 0)
         return _add_to_open_file(f, path, [(ATTRIBUTES, new)], [], False, False, False, log, None, None, 0)
@@ -184,12 +207,13 @@ def add_files(
     weight=(),
     together=False,
 ):
+    was_valid = _attributes_before(path) if hero_attributes and repl else None
     with open(path, 'r+b') as f:
         sz = _add_to_open_file(
             f, path, repl, to_delete, reset, all_entries, fake_count, log, no_slot, grow, slack, weight, together
         )
     if hero_attributes and repl:
-        new = _update_attributes(path, repl, to_delete, all_entries, log)
+        new = _update_attributes(path, repl, to_delete, all_entries, log, was_valid is not False)
         if new is not None:
             sz = new
     return sz
