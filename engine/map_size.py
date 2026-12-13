@@ -18,14 +18,14 @@ def classic_warning(size, original=None, w3i=None):
     if not size or size <= OLD:
         return None
     if size > NEW:
-        text = ('The map is %.1f MB: the classic game sends and accepts maps up to 128 MB in a game with other players '
-                '(8 MB on 1.24 to 1.27a). It still plays in single player and in a game with only computers.'
-                % _mb(size))
+        text = ('The map is %.1f MB: the unpatched classic game checks 128 MB in a game with other players (8 MB on '
+                '1.24 to 1.27a), and the patches and loaders many players use raise that limit. It still plays in '
+                'single player and in a game with only computers.' % _mb(size))
         limit = NEW
     else:
-        text = ('The map is %.1f MB: Warcraft III 1.24 to 1.27a sends and accepts maps up to 8 MB in a game with other '
-                'players (1.27b and later, up to 128 MB). It still plays in single player and in a game with only '
-                'computers.' % _mb(size))
+        text = ('The map is %.1f MB: the unpatched Warcraft III 1.24 to 1.27a accepts maps up to 8 MB in a game with '
+                'other players (1.27b and later, up to 128 MB), and the patches and loaders many players use raise '
+                'that limit. It still plays in single player and in a game with only computers.' % _mb(size))
         limit = OLD
     if original and original <= limit:
         text += ' The original map is %.1f MB.' % _mb(original)
