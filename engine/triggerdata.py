@@ -146,8 +146,16 @@ class TriggerData(object):
         self.source = None
 
     def _table(self, kind):
-        return {'event': self.events, 'condition': self.conditions, 'action': self.actions,
-                'call': self.calls}.get(_kind_name(kind))
+        k = _kind_name(kind)
+        if k == 'action':
+            return self.actions
+        if k == 'call':
+            return self.calls
+        if k == 'condition':
+            return self.conditions
+        if k == 'event':
+            return self.events
+        return None
 
     def get(self, kind, name):
         table = self._table(kind)
