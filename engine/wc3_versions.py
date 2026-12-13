@@ -79,8 +79,12 @@ def user_data_dir():
     return os.path.join(base, 'DevosMapDoctor', 'wc3_versions')
 
 
+def env_data():
+    return os.environ.get('WC3_VERSIONS_DATA') or os.environ.get('WC3_VERSOES_DADOS') or ''
+
+
 def data_dir():
-    env = os.environ.get('WC3_VERSOES_DADOS')
+    env = env_data()
     if env:
         return env
     if 'dir' in _DATA:
@@ -94,9 +98,8 @@ def data_dir():
     _DATA['dir'] = d
     zipped = os.path.join(os.path.dirname(d), PACK_ZIP)
     if not os.path.isdir(os.path.join(d, OBJECTS)) and os.path.isfile(zipped):
-        import tempfile
-        cache = os.path.join(os.environ.get('DEVOPROTECT_CACHE') or os.path.join(tempfile.gettempdir(),
-                                                                             'devos_map_doctor_ui'), 'wc3_versions')
+        import memo
+        cache = os.path.join(os.environ.get('DEVOPROTECT_CACHE') or memo.default_folder(), 'wc3_versions')
         for target in (d, cache):
             try:
                 if not os.path.isdir(os.path.join(target, OBJECTS)):
@@ -375,13 +378,16 @@ def detect_parts(w3i_bytes=None, script=None, language=None, objects=None, wtg=N
         _bump(st, '1.30+', 'the triggers (war3map.wtg) are in the format of 1.31 and later', '1.31')
     import map_size
     if size and size > map_size.NEW:
-        st['reasons'].append('the map is %.1f MB, above the 128 MB the classic game sends to other players: %s' % (
-            size / 1048576.0, 'the platform client lifts that limit' if platform else
-            'made for single player, or for a client or loader that lifts the limit'))
+        st['reasons'].append('the map is %.1f MB, above the 128 MB the unpatched classic game checks in a game with '
+                             'other players: %s' % (
+                                 size / 1048576.0, 'the platform client lifts that limit' if platform else
+                                 'made for single player, or for a client, patch or loader that lifts the limit'))
     elif size and size > map_size.OLD:
-        st['reasons'].append('the map is %.1f MB, above the 8 MB that 1.24 to 1.27a send to other players: %s' % (
-            size / 1048576.0, 'the platform client lifts that limit' if platform else
-            'made for 1.27b or later, for single player, or for a client or loader that lifts the limit'))
+        st['reasons'].append('the map is %.1f MB, above the 8 MB the unpatched 1.24 to 1.27a check in a game with '
+                             'other players: %s' % (
+                                 size / 1048576.0, 'the platform client lifts that limit' if platform else
+                                 'made for 1.27b or later, for single player, or for a client, patch or loader that '
+                                 'lifts the limit'))
     if not st['reasons']:
         st['reasons'].append('nothing newer than the 1.24 to 1.28 game was found')
     st['version'] = dict(RANGES).get(st['range'])
