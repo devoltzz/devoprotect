@@ -1,5 +1,6 @@
 # Runs a small part of a JASS script to compute values the script only builds at run time.
 import math
+import operator
 import random
 import re
 import sys
@@ -87,12 +88,6 @@ def _literal_text(node):
     return jass_ast.literal_value(k, node.text)
 
 
-def _truthy(v):
-    if v is UNSET:
-        raise Crash('read of an uninitialized variable')
-    return bool(v)
-
-
 MAX_STRING = 1 << 20
 MAX_KEPT = 512 << 20
 
@@ -174,12 +169,62 @@ for _op in ('==', '!=', '<', '<=', '>', '>='):
     _BINARY[_op] = _cmp(_op)
 
 
+def _fast_arith(pyop):
+    def make(left, right, op):
+        def f(env):
+            a = left(env)
+            b = right(env)
+            if type(a) is int and type(b) is int:
+                return ((pyop(a, b) + 0x80000000) & 0xFFFFFFFF) - 0x80000000
+            if concat and type(a) is str and type(b) is str:
+                r = a + b
+                if len(r) > MAX_STRING:
+                    raise Crash('a string longer than %d characters' % MAX_STRING)
+                return r
+            return op(a, b)
+        return f
+    concat = pyop is operator.add
+    return make
+
+
+def _fast_equal(negate):
+    def make(left, right, op):
+        def f(env):
+            a = left(env)
+            b = right(env)
+            ta = type(a)
+            if ta is type(b) and (ta is int or ta is str):
+                return (a != b) if negate else (a == b)
+            return op(a, b)
+        return f
+    return make
+
+
+def _fast_order(pyop):
+    def make(left, right, op):
+        def f(env):
+            a = left(env)
+            b = right(env)
+            ta, tb = type(a), type(b)
+            if (ta is int or ta is float) and (tb is int or tb is float):
+                return pyop(a, b)
+            return op(a, b)
+        return f
+    return make
+
+
 def _coerce(type_, v):
     if v is None and type_ in ('integer', 'real', 'boolean'):
         return DEFAULTS[type_]
     if type_ == 'real' and isinstance(v, int) and not isinstance(v, bool):
         return float(v)
     return v
+
+
+_COERCED = frozenset(('integer', 'real', 'boolean'))
+_FAST = {'+': _fast_arith(operator.add), '-': _fast_arith(operator.sub), '*': _fast_arith(operator.mul),
+         '==': _fast_equal(False), '!=': _fast_equal(True), '<': _fast_order(operator.lt),
+         '<=': _fast_order(operator.__le__), '>': _fast_order(operator.gt), '>=': _fast_order(operator.ge)}
 
 
 def _expr_ops(e):
@@ -213,8 +258,24 @@ def _stmt_ops(s):
     return 0
 
 
+_LIB_TREES = {}
+
+
+def _lib_tree(text):
+    t = _LIB_TREES.get(text, False)
+    if t is False:
+        try:
+            t = jass_ast.parse(text)
+        except jass_ast.JassSyntaxError:
+            t = None
+        if len(_LIB_TREES) >= 8:
+            _LIB_TREES.clear()
+        _LIB_TREES[text] = t
+    return t
+
+
 class Interpreter(object):
-    def __init__(self, script, libraries=(), budget=3000000, seconds=30.0, seed=0, natives=None):
+    def __init__(self, script, libraries=(), budget=3000000, seconds=30.0, seed=0, natives=None, tree=None):
         self.overrides = dict(natives or {})
         self.chat_registrations = []
         self.chat_string = None
@@ -250,11 +311,10 @@ class Interpreter(object):
         trees = []
         for lib in libraries:
             if lib:
-                try:
-                    trees.append(jass_ast.parse(_script_bytes(lib)))
-                except jass_ast.JassSyntaxError:
-                    pass
-        self.script = jass_ast.parse(_script_bytes(script))
+                t = _lib_tree(_script_bytes(lib))
+                if t is not None:
+                    trees.append(t)
+        self.script = jass_ast.parse(_script_bytes(script)) if tree is None else tree
         trees.append(self.script)
         for t in trees:
             for n in t.natives:
@@ -424,7 +484,11 @@ class Interpreter(object):
         body = self._compiled.get(name)
         if body is None:
             body = self._compiled[name] = self._function(f)
-        self.tick()
+        s = self.steps = self.steps + 1
+        if s > self.budget:
+            raise Budget('the step budget (%d) ran out' % self.budget)
+        if not s & 0x3FFF and self.deadline and time.time() > self.deadline:
+            raise Budget('the time limit (%.0f s) ran out' % self.seconds)
         self.ops += 2 + len(args)
         return body(args)
 
@@ -439,9 +503,11 @@ class Interpreter(object):
             else:
                 init_calls.append((d.name, None if d.initializer is None else self._expr(d.initializer, local_names),
                                    False, d.type))
+        pcoerce = [(t, n, t in _COERCED) for t, n in params]
+        init_calls = [(n, init, is_array, t, t in _COERCED) for n, init, is_array, t in init_calls]
         body = self._block(f.body, local_names)
         rtype = f.return_type
-        arrays = [n for n, _i, is_array, _t in init_calls if is_array]
+        arrays = [n for n, _i, is_array, _t, _c in init_calls if is_array]
         if arrays:
             inner, it = body, self
 
@@ -458,10 +524,15 @@ class Interpreter(object):
             env = {}
             if len(args) < len(params):
                 raise Crash('%s called with %d of %d arguments' % (f.name, len(args), len(params)))
-            for (t, n), v in zip(params, args):
-                env[n] = _coerce(t, v)
-            for n, init, is_array, t in init_calls:
-                env[n] = {} if is_array else (UNSET if init is None else _coerce(t, init(env)))
+            for (t, n, c), v in zip(pcoerce, args):
+                env[n] = _coerce(t, v) if c else v
+            for n, init, is_array, t, c in init_calls:
+                if is_array:
+                    env[n] = {}
+                elif init is None:
+                    env[n] = UNSET
+                else:
+                    env[n] = _coerce(t, init(env)) if c else init(env)
             r = body(env)
             if r == RETURN:
                 v = env['\0ret']
@@ -476,6 +547,13 @@ class Interpreter(object):
                  if not isinstance(s, jass_ast.CommentStmt)]
         pairs = [(f, w) for f, w in pairs if f is not None]
         it = self
+        if len(pairs) == 1:
+            f0, w0 = pairs[0]
+
+            def run1(env):
+                it.ops += w0
+                return f0(env) or 0
+            return run1
 
         def run(env):
             for f, w in pairs:
@@ -506,18 +584,26 @@ class Interpreter(object):
             def run_if(env):
                 for cond, body, w in branches:
                     it.ops += w
-                    if cond is None or _truthy(cond(env)):
+                    if cond is None:
+                        return body(env)
+                    v = cond(env)
+                    if v is UNSET:
+                        raise Crash('read of an uninitialized variable')
+                    if v:
                         return body(env)
                 return 0
             return run_if
         if isinstance(s, jass_ast.LoopStmt):
             body = self._block(s.body, local_names)
-            tick = self.tick
             it = self
 
             def run_loop(env):
                 while True:
-                    tick()
+                    n = it.steps = it.steps + 1
+                    if n > it.budget:
+                        raise Budget('the step budget (%d) ran out' % it.budget)
+                    if not n & 0x3FFF and it.deadline and time.time() > it.deadline:
+                        raise Budget('the time limit (%.0f s) ran out' % it.seconds)
                     it.ops += 1
                     r = body(env)
                     if r == EXIT:
@@ -527,7 +613,13 @@ class Interpreter(object):
             return run_loop
         if isinstance(s, jass_ast.ExitWhenStmt):
             cond = self._expr(s.cond, local_names)
-            return lambda env: EXIT if _truthy(cond(env)) else 0
+
+            def run_exit(env):
+                v = cond(env)
+                if v is UNSET:
+                    raise Crash('read of an uninitialized variable')
+                return EXIT if v else 0
+            return run_exit
         if isinstance(s, jass_ast.ReturnStmt):
             value = None if s.value is None else self._expr(s.value, local_names)
 
@@ -545,6 +637,12 @@ class Interpreter(object):
             name = target.name
             if name in local_names:
                 ltype = local_names[name] if isinstance(local_names, dict) else None
+                if ltype not in _COERCED:
+
+                    def set_plain(env):
+                        env[name] = value(env)
+                        return 0
+                    return set_plain
 
                 def set_local(env):
                     env[name] = _coerce(ltype, value(env))
@@ -566,6 +664,23 @@ class Interpreter(object):
         index = self._expr(target.index, local_names)
         local = name in local_names
         atype = (local_names[name] if isinstance(local_names, dict) else None) if local else self.global_types.get(name)
+        hold = self.hold
+        if not local and atype not in _COERCED:
+
+            def set_global_index(env):
+                i = index(env)
+                if type(i) is not int and not isinstance(i, int) or i < 0 or i >= MAX_ARRAY:
+                    raise Crash('array index %r' % (i,))
+                arr = g.get(name)
+                if not isinstance(arr, dict):
+                    raise Crash('%s is not an array' % name)
+                v = value(env)
+                old = arr.get(i)
+                if type(v) is str or type(old) is str:
+                    hold(old, v)
+                arr[i] = v
+                return 0
+            return set_global_index
 
         def set_index(env):
             i = index(env)
@@ -580,7 +695,6 @@ class Interpreter(object):
                 hold(old, v)
             arr[i] = v
             return 0
-        hold = self.hold
         return set_index
 
     def _expr(self, e, local_names):
@@ -613,7 +727,7 @@ class Interpreter(object):
 
             def get_index(env):
                 i = index(env)
-                if not isinstance(i, int) or i < 0 or i >= MAX_ARRAY:
+                if type(i) is not int and not isinstance(i, int) or i < 0 or i >= MAX_ARRAY:
                     raise Crash('array index %r' % (i,))
                 arr = env[name] if local else g.get(name)
                 if not isinstance(arr, dict):
@@ -636,6 +750,17 @@ class Interpreter(object):
             name = e.name
             args = [self._expr(a, local_names) for a in e.args]
             call = self.call
+            if not args:
+                return lambda env: call(name, [])
+            if len(args) == 1:
+                a0 = args[0]
+                return lambda env: call(name, [a0(env)])
+            if len(args) == 2:
+                a0, a1 = args
+                return lambda env: call(name, [a0(env), a1(env)])
+            if len(args) == 3:
+                a0, a1, a2 = args
+                return lambda env: call(name, [a0(env), a1(env), a2(env)])
             return lambda env: call(name, [a(env) for a in args])
         if isinstance(e, jass_ast.FuncRef):
             c = Code(e.name)
@@ -645,7 +770,12 @@ class Interpreter(object):
         if isinstance(e, jass_ast.Unary):
             inner = self._expr(e.operand, local_names)
             if e.op == 'not':
-                return lambda env: not _truthy(inner(env))
+                def not_(env):
+                    v = inner(env)
+                    if v is UNSET:
+                        raise Crash('read of an uninitialized variable')
+                    return not v
+                return not_
             if e.op == '-':
                 def neg(env):
                     v = _num(inner(env))
@@ -656,10 +786,33 @@ class Interpreter(object):
             left = self._expr(e.left, local_names)
             right = self._expr(e.right, local_names)
             if e.op == 'and':
-                return lambda env: _truthy(left(env)) and _truthy(right(env))
+                def and_(env):
+                    v = left(env)
+                    if v is UNSET:
+                        raise Crash('read of an uninitialized variable')
+                    if not v:
+                        return False
+                    v = right(env)
+                    if v is UNSET:
+                        raise Crash('read of an uninitialized variable')
+                    return bool(v)
+                return and_
             if e.op == 'or':
-                return lambda env: _truthy(left(env)) or _truthy(right(env))
+                def or_(env):
+                    v = left(env)
+                    if v is UNSET:
+                        raise Crash('read of an uninitialized variable')
+                    if v:
+                        return True
+                    v = right(env)
+                    if v is UNSET:
+                        raise Crash('read of an uninitialized variable')
+                    return bool(v)
+                return or_
             op = _BINARY[e.op]
+            fast = _FAST.get(e.op)
+            if fast is not None:
+                return fast(left, right, op)
             return lambda env: op(left(env), right(env))
         raise JassError('expression %s' % type(e).__name__)
 
@@ -782,7 +935,19 @@ def _s2r(it, s):
     return float(m.group(1)) if m else 0.0
 
 
+_HASHES = {}
+
+
 def _string_hash(it, s):
+    if type(s) is str:
+        v = _HASHES.get(s)
+        if v is None:
+            import sstrhash
+            v = sstrhash.signed(sstrhash.sstrhash2_bytes(s.encode('latin-1', 'replace')))
+            if len(_HASHES) >= 200000:
+                _HASHES.clear()
+            _HASHES[s] = v
+        return v
     import sstrhash
     return sstrhash.signed(sstrhash.sstrhash2_bytes(_s(s).encode('latin-1', 'replace')))
 
