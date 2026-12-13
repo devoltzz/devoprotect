@@ -3,6 +3,20 @@
 What each version of DevoProtect brought, the newest first. The downloads are on the
 [Releases](https://github.com/devoltzz/devoprotect/releases) page.
 
+## 0.1.22 (2026-12-13)
+
+- Big maps for Warcraft III 1.24 to 1.28 could lose texts after the script was obfuscated. Those versions keep only 8192
+  places in an array, and the table of hidden texts could pass that: the texts past the limit would read as empty in the
+  game. One of my 20 test maps for those versions passed it. The table is now split in smaller arrays. Maps for 1.29 and
+  newer, Reforged included, did not have this problem. If you protected a big map for an old version, protect it again.
+- The window shows the right numbers when a key of an older release is reused. It always said "reused 0 of 0 old IDs",
+  even when the IDs were reused. The IDs themselves were right.
+- The anti-cheat decoy names now cover the new version of one cheat pack too: 44 names instead of 40.
+- The game ends a comment only at a line feed. Code after a comment that ends in a lone carriage return never runs in
+  the game, but the obfuscator could read it as live code. It now reads it as the game does.
+
+I did not test these changes in the game.
+
 ## 0.1.21 (2026-11-17)
 
 - "Mark the map as not allowed to edit" writes one more mark, in the archive header of a single map. Tools that
