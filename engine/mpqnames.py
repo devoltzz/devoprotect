@@ -97,7 +97,7 @@ def _variants_seq(fname, ceiling=48, rounds=3):
 
 _EXTENSIONS_B = (
     rb'(?:mdx|mdl|blp|tga|jpg|dds|gif|png|wav|mp3|ogg|flac|aiff|aif|ttf|otf|woff|fdf|toc|slk|ini|txt|'
-    rb'j|lua|w3a|w3t|w3u|w3d|w3b|w3h|w3q|w3i|w3e|w3r|w3c|w3s|wts|doo|shd|wpm|mmp|imp|pld)')
+    rb'j|lua|w3a|w3t|w3u|w3d|w3b|w3h|w3q|w3i|w3e|w3r|w3c|w3s|wts|doo|shd|wpm|mmp|imp|pld|xlsx)')
 RE_PATH_B = re.compile(
     rb'[A-Za-z0-9_\-\\/\.\[\(!#$%&@^~{=][A-Za-z0-9_\-\\/\. \[\]\(\)\+!#$%&@^~{}=]{0,180}?\.' + _EXTENSIONS_B,
     re.I)
@@ -235,10 +235,71 @@ def _with_hash_entry(a, name_list):
     pairs = _pairs_of_hash(a, ht, n_ht)
     enc = [n.encode('utf-8', 'surrogateescape') for n in name_list]
     h1, h2 = M.hashstr_batch(enc, 1), M.hashstr_batch(enc, 2)
-    return [n for n, x, y in zip(name_list, h1, h2) if (int(x), int(y)) in pairs]
+    h1 = h1.tolist() if hasattr(h1, 'tolist') else [int(x) for x in h1]
+    h2 = h2.tolist() if hasattr(h2, 'tolist') else [int(y) for y in h2]
+    return [n for n, x, y in zip(name_list, h1, h2) if (x, y) in pairs]
+
+
+MEDIA_WITHOUT_CITATIONS = ('.tga', '.dds', '.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp',
+                           '.wav', '.mp3', '.ogg', '.flac', '.aif', '.aiff')
+
+
+def cites_files(fname):
+    return not fname.lower().endswith(MEDIA_WITHOUT_CITATIONS)
+
+
+READ_BATCH_BYTES = 64 << 20
+
+
+def read_in_batches(a, pairs, ceiling=None):
+    ceiling = READ_BATCH_BYTES if ceiling is None else ceiling
+    batch_of = getattr(a, 'read_batch', None)
+    if batch_of is None:
+        for n, bi in pairs:
+            try:
+                yield n, a.read(n, bi=bi)
+            except Exception as e:
+                yield n, e
+        return
+    i = 0
+    while i < len(pairs):
+        j, sum_expr = i, 0
+        while j < len(pairs) and (j == i or sum_expr + _size_of(a, pairs[j][1]) <= ceiling):
+            sum_expr += _size_of(a, pairs[j][1])
+            j += 1
+        for (n, _bi), d in zip(pairs[i:j], batch_of(pairs[i:j])):
+            yield n, d
+        i = j
+
+
+def _size_of(a, bi):
+    try:
+        return int(a.blocks[bi][2])
+    except Exception:
+        return 0
+
+
+def _validate_ahead(a, name_list, keys=()):
+    batch = getattr(a, 'validate_batch', None)
+    if batch is None or len(name_list) < 2:
+        return
+    try:
+        pairs = []
+        for c in name_list:
+            if c.upper() in keys:
+                continue
+            r = a.find(c)
+            if r:
+                pairs.append((r[1], c))
+        if len(pairs) >= 2:
+            batch(pairs)
+    except Exception:
+        pass
 
 
 def referenced_closure(a, seeds=None, log=None, mines=None):
+    if mines is None:
+        mines = cites_files
     if seeds is None:
         seeds = list(BASE_NAMES) + ['scripts\\war3map.j', 'war3map.imp', 'war3mapSkin.txt', 'war3mapMisc.txt',
                                     'war3mapPath.tga', 'war3map.w3s', 'war3mapUnits.doo']
@@ -280,12 +341,8 @@ def referenced_closure(a, seeds=None, log=None, mines=None):
         round_num += 1
         current, work_queue[:] = list(work_queue), []
         candidates = set()
-        for n in current:
-            if mines is not None and not mines(n):
-                continue
-            try:
-                d = a.read(n, bi=seen[n])
-            except Exception:
+        for n, d in read_in_batches(a, [(n, seen[n]) for n in current if mines is None or mines(n)]):
+            if isinstance(d, Exception):
                 continue
             if d:
                 candidates |= mine_bytes(d[:16 * 1048576])
@@ -298,7 +355,9 @@ def referenced_closure(a, seeds=None, log=None, mines=None):
         expanded = set()
         for c in candidates:
             expanded |= variants(c)
-        for c in _with_hash_entry(a, [c for c in sorted(expanded) if c not in seen]):
+        new_ones = _with_hash_entry(a, [c for c in sorted(expanded) if c not in seen])
+        _validate_ahead(a, new_ones, keys)
+        for c in new_ones:
             accept(c)
         if log:
             log(
@@ -332,6 +391,10 @@ def looks_random(data_bytes, n=4096):
 
 def content_matches(fname, data_bytes, raw_data=False):
     ext = os.path.splitext(fname)[1].lower()
+    if ext in ('.blp', '.webp') and data_bytes[:4] == b'RIFF' and data_bytes[8:12] == b'WEBP':
+        return True
+    if ext == '.webp':
+        return False
     if ext in SIGNATURES:
         return data_bytes.startswith(SIGNATURES[ext])
     if ext in EXT_TEXT:
