@@ -258,12 +258,28 @@ def detect_content_key(data_bytes, file_size):
 
 _VALID_MEMO = {}
 _VALID_MEMO_LIMIT = 1 << 19
+VALIDATE_MEMO = 'validate_1'
+VALIDATE_MEMO_CAP = 1 << 19
+_MEMOS = {}
 _READ_CACHE = collections.OrderedDict()
 _READ_CACHE_SIZE = [0]
 _READ_CACHE_LIMIT = 96 << 20
 _READ_DONE = set()
 _READ_DONE_LIMIT = 1 << 20
-_READ_CACHE_ITEM_MAX = 8 << 20
+_READ_CACHE_ITEM_MAX = 32 << 20
+
+
+_NATIVE_SOUND = [None]
+
+
+def _native_sound():
+    if _NATIVE_SOUND[0] is None:
+        try:
+            import mpq_native
+            _NATIVE_SOUND[0] = mpq_native.load_data() or False
+        except Exception:
+            _NATIVE_SOUND[0] = False
+    return _NATIVE_SOUND[0]
 
 
 _HASHES3 = {}
@@ -318,6 +334,7 @@ def _on_disk_min():
 class BytesOnDisk:
     WINDOW = 1 << 20
     whole_copies = 0
+    on_disk = True
 
     def __init__(self, path):
         self.path = path
@@ -397,12 +414,44 @@ def bytes_of_map(path):
         return f.read()
 
 
+_W3XE = collections.OrderedDict()
+
+
+def open_w3xe(path):
+    import w3xe
+    ident = _file_identity(path)
+    if ident is not None and ident in _W3XE:
+        _W3XE.move_to_end(ident)
+        return _W3XE[ident]
+    try:
+        if os.path.getsize(path) < w3xe.MIN_HEADER + w3xe.TAIL_SIZE:
+            return None
+        with open(path, 'rb') as f:
+            data_bytes = f.read()
+    except (OSError, TypeError, ValueError):
+        return None
+    info = w3xe.probe(data_bytes)
+    if info is None:
+        return None
+    try:
+        res = (w3xe.decrypt(data_bytes), info)
+    except w3xe.W3xeError as e:
+        raise M.MPQError('W3XE map that does not decrypt: %s' % e)
+    if ident is not None:
+        _W3XE[ident] = res
+        while len(_W3XE) > 2:
+            _W3XE.popitem(last=False)
+    return res
+
+
 def sector_slice(d, begin, end_pos):
     return d[begin:end_pos] if isinstance(d, BytesOnDisk) else memoryview(d)[begin:end_pos]
 
 
 class Archive:
     VALIDATED_LIMIT = 1 << 17
+    _memo = _memo_key = None
+    _memo_new = None
 
     def __init__(self, path):
         self.path = path
@@ -412,6 +461,23 @@ class Archive:
             self.h, self.skipped = M.file_header(path)
         else:
             self.h, self.skipped = M.find_header(self.d, path)
+        self.w3xe = None
+        if self.h is None:
+            plain_name = open_w3xe(path)
+            if plain_name is not None:
+                self.d, self.w3xe = plain_name
+                self.h, self.skipped = M.find_header(self.d, path)
+        self.bitmask = None
+        if self.h is None:
+            import mpq_mask
+            finding = mpq_mask.probe_scan(path)
+            if finding is not None:
+                on_disk = isinstance(self.d, BytesOnDisk)
+                self.d = mpq_mask.view_name(path, finding) if on_disk else mpq_mask.plaintext(path, finding)
+                h = M._v1_fields(M.Header(), self.d, finding[0], len(self.d))
+                if h.valid:
+                    h.user_data, h.wc3 = None, M._map_kind(self.d, path) == 'wc3'
+                    self.h, self.bitmask = h, finding
         if self.h is None:
             raise M.MPQError('no valid MPQ header')
         if M.header_sector(self.h.block_shift) == 0:
@@ -448,6 +514,8 @@ class Archive:
         self.hash_n_read = len(self.ht) // 4
         self._idx = None
         self._validated = {}
+        self._memo = self._memo_key = None
+        self._memo_new = {}
 
     @property
     def sector_size(self):
@@ -606,6 +674,41 @@ class Archive:
             _READ_CACHE.move_to_end(k)
             return x
         x = self._read_uncached(name, bi, hash_key)
+        self._store_read(name, bi, x)
+        return x
+
+    def read_batch(self, pairs):
+        out = [None] * len(pairs)
+        nat = _native_sound()
+        missing = []
+        for i, (fname, bi) in enumerate(pairs):
+            if nat and self._identity and bi < len(self.blocks) and \
+                    (self._identity, self.h.offset, bi, self.blocks[bi], fname) not in _READ_CACHE:
+                missing.append(i)
+                continue
+            try:
+                out[i] = self.read(fname, bi=bi)
+            except Exception as e:
+                out[i] = e
+        if missing:
+            import mpq_native
+            read_count = nat.read_batch(self, [(pairs[i][0], pairs[i][1], None) for i in missing])
+            for i, x in zip(missing, read_count):
+                fname, bi = pairs[i]
+                if x is mpq_native.UNDECIDED:
+                    try:
+                        x = self.read(fname, bi=bi)
+                    except Exception as e:
+                        x = e
+                else:
+                    self._store_read(fname, bi, x)
+                out[i] = x
+        return out
+
+    def _store_read(self, name, bi, x):
+        if isinstance(x, BaseException) or not self._identity or bi >= len(self.blocks):
+            return
+        k = (self._identity, self.h.offset, bi, self.blocks[bi], name)
         if x is not None and len(_READ_DONE) < _READ_DONE_LIMIT:
             _READ_DONE.add(k)
         if type(x) is bytes and len(x) <= _READ_CACHE_ITEM_MAX:
@@ -614,7 +717,6 @@ class Archive:
             while _READ_CACHE_SIZE[0] > _READ_CACHE_LIMIT and _READ_CACHE:
                 _k, v = _READ_CACHE.popitem(last=False)
                 _READ_CACHE_SIZE[0] -= len(v)
-        return x
 
     def already_read(self, name, bi=None):
         if not self._identity:
@@ -629,6 +731,11 @@ class Archive:
     def _read_uncached(self, name, bi, hash_key=None):
         if bi >= len(self.blocks):
             return None
+        nat = _NATIVE_SOUND[0] if _NATIVE_SOUND[0] is not None else _native_sound()
+        if nat and type(self.d) is bytes:
+            x = nat.read_data(self, name, bi, hash_key)
+            if x is not nat.UNDECIDED:
+                return x
         off, cs, fs, fl = self.blocks[bi]
         if not (fl & FLAG_EXISTS) or bi >= 0xFFFFFFFE:
             return None
@@ -774,6 +881,40 @@ class Archive:
         except Exception as e:
             return 'invalid', 'the 1st sector does not decompress (%s)' % str(e)[:60]
 
+    def _memo_verdicts(self):
+        if self._memo is None:
+            self._memo, self._memo_key, self._memo_new = {}, None, {}
+            try:
+                import memo
+                if memo.folder() and self.path and os.path.isfile(self.path) and self.w3xe is None and \
+                        getattr(self, 'bitmask', None) is None and len(self.d) == os.path.getsize(self.path):
+                    self._memo_key = memo.file_key(self.path, bytes(self.d[:65536]) + bytes(self.d[-65536:]))
+                    v = _MEMOS.get(self._memo_key)
+                    if v is None:
+                        v = memo.load(VALIDATE_MEMO, self._memo_key)
+                        v = v if isinstance(v, dict) else {}
+                        _MEMOS[self._memo_key] = v
+                        while len(_MEMOS) > 2:
+                            _MEMOS.pop(next(iter(_MEMOS)))
+                    self._memo = v
+            except Exception:
+                self._memo_key = None
+        return self._memo
+
+    def store_verdicts(self):
+        if not self._memo_new or not self._memo_key:
+            return
+        try:
+            import memo
+            v = memo.load(VALIDATE_MEMO, self._memo_key)
+            v = v if isinstance(v, dict) else {}
+            v.update(self._memo_new)
+            if len(v) <= VALIDATE_MEMO_CAP and memo.save(VALIDATE_MEMO, self._memo_key, v):
+                self._memo.update(self._memo_new)
+                self._memo_new = {}
+        except Exception:
+            pass
+
     def validate(self, bi, fname=None):
         k = (bi, fname)
         r = self._validated.get(k)
@@ -781,13 +922,50 @@ class Archive:
             memo_key = (self._identity, self.h.offset, bi, self.blocks[bi] if bi < len(self.blocks) else None, fname) \
                 if self._identity else None
             r = _VALID_MEMO.get(memo_key) if memo_key else None
-            if r is None:
-                r = _validate_block(self, bi, fname)
+            if r is None and bi < len(self.blocks):
+                km = (self.h.offset, bi, self.blocks[bi], fname)
+                r = self._memo_verdicts().get(km)
+                if r is None:
+                    r = _validate_block(self, bi, fname)
+                    if self._memo_key:
+                        self._memo_new[km] = r
                 if memo_key and len(_VALID_MEMO) < _VALID_MEMO_LIMIT:
                     _VALID_MEMO[memo_key] = r
+            elif r is None:
+                r = _validate_block(self, bi, fname)
             if len(self._validated) < self.VALIDATED_LIMIT:
                 self._validated[k] = r
         return r
+
+    def validate_batch(self, pairs):
+        nat = _NATIVE_SOUND[0] if _NATIVE_SOUND[0] is not None else _native_sound()
+        if not nat or type(self.d) is not bytes:
+            nat = None
+        memo_v = self._memo_verdicts()
+        missing = []
+        for bi, fname in pairs:
+            if bi >= len(self.blocks) or (bi, fname) in self._validated:
+                continue
+            if self._identity and (self._identity, self.h.offset, bi, self.blocks[bi], fname) in _VALID_MEMO:
+                continue
+            if (self.h.offset, bi, self.blocks[bi], fname) in memo_v:
+                continue
+            missing.append((bi, fname))
+        missing = list(dict.fromkeys(missing))
+        if nat and len(missing) >= 2:
+            for (bi, fname), r in zip(missing, nat.validate_batch(self, missing)):
+                if r is None:
+                    continue
+                if self._identity and len(_VALID_MEMO) < _VALID_MEMO_LIMIT:
+                    _VALID_MEMO[(self._identity, self.h.offset, bi, self.blocks[bi], fname)] = r
+                if len(self._validated) < self.VALIDATED_LIMIT:
+                    self._validated[(bi, fname)] = r
+                if self._memo_key:
+                    self._memo_new[(self.h.offset, bi, self.blocks[bi], fname)] = r
+        if self._memo_key:
+            for bi, fname in missing:
+                self.validate(bi, fname)
+            self.store_verdicts()
 
     def _region(self, bi, fname):
         if bi is None or bi >= len(self.blocks):
@@ -850,6 +1028,11 @@ def cs_unknown(cs, pos, byte_size):
 
 
 def _validate_block(a, bi, fname=None, _key=None):
+    nat = _NATIVE_SOUND[0] if _NATIVE_SOUND[0] is not None else _native_sound()
+    if nat and type(getattr(a, 'd', None)) is bytes:
+        r = nat.validate_1(a, bi, fname, _key)
+        if r is not None:
+            return r
     off, cs, fs, fl = a.blocks[bi]
     if not fl & FLAG_EXISTS:
         return 'invalid', 'block without the exists flag'
