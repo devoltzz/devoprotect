@@ -991,8 +991,8 @@
     if(ev.seconds != null){ $('outtime').textContent = 'Time: ' + ev.seconds + ' s'; }
     if(ev.reuse){
       var r = ev.reuse;
-      $('outreuse').textContent = 'Save code: reused ' + (r.reusados || 0) + ' of ' + (r.na_chave || 0) + ' old IDs' +
-        (r.novos_sorteados ? '; ' + r.novos_sorteados + ' new object(s) drew new IDs' : '');
+      $('outreuse').textContent = 'Save code: reused ' + (r.reused || 0) + ' of ' + (r.of_key || 0) + ' old IDs' +
+        (r.new_ids ? '; ' + r.new_ids + ' new object(s) drew new IDs' : '');
     }else if(ev.key){
       $('outreuse').textContent = 'Save code: no previous key used; every ID was drawn anew.';
     }
