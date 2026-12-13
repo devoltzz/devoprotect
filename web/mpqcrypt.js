@@ -26,10 +26,12 @@ export function mpqNative(wasmBytes) {
   };
   const output = (ptr, length, n) => (n < 0 ? undefined : new Uint8Array(memory.buffer, ptr + length, n).slice());
   const huffman = (data, cap) => {
+    cap = Math.min(cap, 8 * data.length + 16);
     const ptr = copyIn(data, cap);
     return output(ptr, data.length, mpq_huffman(ptr, data.length, ptr + data.length, cap));
   };
   const adpcm = (data, channels, cap) => {
+    cap = Math.min(cap, 2 * data.length + 4);
     const ptr = copyIn(data, cap);
     return output(ptr, data.length, mpq_adpcm(ptr, data.length, channels, ptr + data.length, cap));
   };
