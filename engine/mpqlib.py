@@ -165,23 +165,30 @@ class Header:
     pass
 
 
+def _slice_at(d, o, n):
+    if getattr(type(d), 'on_disk', False):
+        return d[o:o + n], 0
+    return d, o
+
+
 def _map_kind(d, fname=None):
     if fname and os.path.splitext(fname)[1].lower() in ('.w3x', '.w3m'):
         return 'wc3'
     if len(d) > 0x10 and d[:4] == b'HM3W' and d[4:8] == b'\0\0\0\0':
         return 'wc3'
     if len(d) > 0x40 and d[:2] == b'MZ':
-        lfanew = struct.unpack_from('<I', d, 0x3C)[0]
+        lfanew = struct.unpack_from('<I', *_slice_at(d, 0x3C, 4))[0]
         if 0 < lfanew < 0x10000 and lfanew + 4 + 20 <= len(d):
-            if struct.unpack_from('<H', d, lfanew + 4 + 18)[0] & 0x2000:
+            if struct.unpack_from('<H', *_slice_at(d, lfanew + 4 + 18, 2))[0] & 0x2000:
                 return 'wc3'
     return ''
 
 
 def _v1_fields(h, d, o, sz):
     h.offset = o
-    h.header_size, h.archive_size, h.version, h.block_shift = struct.unpack_from('<IIHH', d, o + 4)
-    h.hash_pos, h.block_pos, h.hash_n, h.block_n = struct.unpack_from('<IIII', d, o + 16)
+    b, i = _slice_at(d, o, 32)
+    h.header_size, h.archive_size, h.version, h.block_shift = struct.unpack_from('<IIHH', b, i + 4)
+    h.hash_pos, h.block_pos, h.hash_n, h.block_n = struct.unpack_from('<IIII', b, i + 16)
     h.hash_abs = (o + h.hash_pos) & 0xFFFFFFFF
     h.block_abs = (o + h.block_pos) & 0xFFFFFFFF
     h.valid = (0 < h.hash_n <= 0x100000 and 0 < h.block_n <= 0x100000
@@ -197,7 +204,7 @@ def find_header(d, fname=None, byte_size=None):
         sig = d[o:o + 4]
         pos = o
         if sig == b'MPQ\x1b' and not wc3:
-            ud_size, offs, head_line = struct.unpack_from('<III', d, o + 4)
+            ud_size, offs, head_line = struct.unpack_from('<III', *_slice_at(d, o + 4, 12))
             if head_line <= ud_size <= offs and o + offs + 32 < sz:
                 pos = o + offs
                 sig = d[pos:pos + 4]
@@ -211,7 +218,7 @@ def find_header(d, fname=None, byte_size=None):
             continue
         if pos + 32 > len(d):
             break
-        hsize = struct.unpack_from('<I', d, pos + 4)[0]
+        hsize = struct.unpack_from('<I', *_slice_at(d, pos + 4, 4))[0]
         if hsize < 0x20:
             skipped.append((pos, 'dwHeaderSize %#x < 0x20' % hsize))
             continue
