@@ -35,6 +35,25 @@ class WtsEntry(object):
 
 
 def wts_entries(data):
+    return _wts_walk(data)[0]
+
+
+_LAST_WTS = {}
+
+
+def _wts_walk(data):
+    kind = type(data)
+    if kind not in (bytes, str):
+        return _wts_walk_once(data)
+    last, walk = _LAST_WTS.get(kind, (None, None))
+    if last is not None and (last is data or last == data):
+        return list(walk[0]), walk[1]
+    walk = _wts_walk_once(data)
+    _LAST_WTS[kind] = (data, (list(walk[0]), walk[1]))
+    return walk
+
+
+def _wts_walk_once(data):
     bts = isinstance(data, (bytes, bytearray))
     rx_string, rx_skip, rx_open, rx_close = (_RX_STRING_B, _RX_SKIP_B, _RX_OPEN_B, _RX_CLOSE_B) if bts else \
         (_RX_STRING_S, _RX_SKIP_S, _RX_OPEN_S, _RX_CLOSE_S)
@@ -64,13 +83,13 @@ def wts_entries(data):
         while k < n and not rx_close.match(lines[k]):
             k += 1
         if k >= n:
-            break
+            return out, m.group(1)
         body_end = max(body_start, offs[k] - 1)
         if body_end > body_start and data[body_end - 1:body_end] == cr:
             body_end -= 1
         out.append(WtsEntry(data, start, offs[k] + len(lines[k]), number, (body_start, body_end)))
         i = k + 1
-    return out
+    return out, None
 
 
 def strings(wts):
