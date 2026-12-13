@@ -12,9 +12,9 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB_FILES = ('ponte.js', 'fila.js', 'worker.js', 'worker.py', 'wasi_mini.js', 'fs_windows.js', 'mpqcrypt.js',
              'about.html', 'about.js')
-PACKAGES = ('numpy', 'pillow')
+PACKAGES = ('numpy', 'pillow', 'pycryptodome')
 CORE = ('pyodide.js', 'pyodide.mjs', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'python_stdlib.zip', 'pyodide-lock.json')
-SIZE_LIMIT = 450 * 1024 * 1024
+SIZE_LIMIT = 1024 * 1024 * 1024
 THEME = '#121418'
 SHARED_CSS = 'devoltz.css'
 SHARED_CSS_LINK = re.compile(r'<link rel="stylesheet" href="[^"]*?devoltz\.css">')
