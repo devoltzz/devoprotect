@@ -4,6 +4,7 @@ import hashlib
 import os
 import struct
 import sys
+import threading
 import zlib
 
 
@@ -30,7 +31,11 @@ def _default_game_dir():
 DEFAULT_GAME = _default_game_dir()
 
 
+_READ_LOCK = threading.Lock()
+
+
 class CascError(Exception):
+    no_game = None
     pass
 
 
@@ -191,7 +196,9 @@ class CascWC3(object):
         self.is_pack = False
         self.data_bytes = os.path.join(self.game, 'Data', 'data')
         if not os.path.isdir(self.data_bytes):
-            raise CascError('no Data\\data in %s' % self.game)
+            e = CascError('no Data\\data in %s' % self.game)
+            e.no_game = self.game
+            raise e
         self.build_info = read_build_info(self.game)
         self.build_key = self.build_info['Build Key']
         self.config = read_config(self.game, self.build_key)
@@ -267,12 +274,10 @@ class CascWC3(object):
             p, end_pos = 0x28, 0x28 + entries_size
             width = b_key + b_off + b_size
             bitmask = (1 << bits) - 1
-            while p + width <= end_pos:
-                hash_key = d[p:p + 9]
-                v = int.from_bytes(d[p + 9:p + 14], 'big')
-                sz = struct.unpack_from('<I', d, p + 14)[0]
-                self.index_.setdefault(hash_key, []).append((v >> bits, v & bitmask, sz))
-                p += width
+            n = max(0, min(end_pos, len(d)) - p) // width
+            for hash_key, high, low, sz in struct.iter_unpack('>9sBI4s', memoryview(d)[p:p + n * width]):
+                v = high << 32 | low
+                self.index_.setdefault(hash_key, []).append((v >> bits, v & bitmask, int.from_bytes(sz, 'little')))
 
     def _data_file(self, n):
         f = self._open_files.get(n)
@@ -297,9 +302,10 @@ class CascWC3(object):
     def _read_ekey(self, ekey, ents):
         error_list = []
         for file_, off, sz in ents:
-            f = self._data_file(file_)
-            f.seek(off)
-            raw_bytes = f.read(sz)
+            with _READ_LOCK:
+                f = self._data_file(file_)
+                f.seek(off)
+                raw_bytes = f.read(sz)
             if len(raw_bytes) != sz:
                 error_list.append('data.%03d@%d truncated' % (file_, off))
                 continue
@@ -432,7 +438,8 @@ class CascWC3(object):
                         sub = self.read_ekey(spans[0][2])
                         self._tvfs_directory(sub, file_path + ':')
                     else:
-                        self.file_set[file_path.lower()] = (file_path, spans)
+                        hash_key = file_path.lower()
+                        self.file_set[file_path if hash_key == file_path else hash_key] = (file_path, spans)
                 file_path = base
 
     def read_data(self, file_path):
@@ -458,6 +465,25 @@ class CascWC3(object):
                 raise CascError('"%s": span at %d of %d bytes, the EKey decoded %d' % (file_path, o, t, len(part)))
             buf[o:o + t] = part[:t]
         return bytes(buf)
+
+    def le_many(self, paths, window=48):
+        paths = list(paths)
+
+        def one(p):
+            try:
+                return self.read_data(p)
+            except Exception:
+                return None
+        workers = 1 if sys.platform == 'emscripten' else min(8, os.cpu_count() or 1, len(paths))
+        if workers < 2:
+            for p in paths:
+                yield p, one(p)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(workers) as pool:
+            for i in range(0, len(paths), window):
+                batch = paths[i:i + window]
+                yield from zip(batch, pool.map(one, batch))
 
     def listing(self, default_value):
         pad = default_value.replace('/', '\\').lower()
