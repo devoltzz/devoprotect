@@ -2,6 +2,7 @@
 import collections
 import contextlib
 import gc
+import itertools
 import os
 import re
 import sys
@@ -1468,8 +1469,12 @@ _V_CLOSERS = {Function: ('endfunction', 'function'), Method: ('endfunction', 'fu
               StaticIfStmt: ('endif', 'static if'), LoopStmt: ('endloop', 'loop')}
 
 
+FREEZE_TREES = [False]
+FREEZE_MIN = 1 << 20
+
+
 @contextlib.contextmanager
-def _tree_work():
+def _tree_work(size=0):
     if sys.getrecursionlimit() < 20000:
         sys.setrecursionlimit(20000)
     enabled = gc.isenabled()
@@ -1478,6 +1483,8 @@ def _tree_work():
         yield
     finally:
         if enabled:
+            if FREEZE_TREES[0] and size >= FREEZE_MIN:
+                gc.freeze()
             gc.enable()
 
 
@@ -1487,7 +1494,7 @@ def parse(text, vjass=False):
     elif text[:3] == '\xef\xbb\xbf':
         text = text[3:]
     try:
-        with _tree_work():
+        with _tree_work(len(text)):
             if len(text) >= NATIVE_MIN:
                 tree = _parse_native(text)
                 if tree is not None:
@@ -1864,7 +1871,23 @@ _STACKED.update({
 })
 
 
+_KEPT = [0, {}]
+
+
 def walk(node):
+    if not _KEPT[0]:
+        return _walk(node)
+    kept = _KEPT[1].get(id(node))
+    if kept is None:
+        if type(node) is Script:
+            return itertools.chain((node,), itertools.chain.from_iterable(map(walk, _STACKED[Script](node)[::-1])))
+        return _walk(node)
+    if kept[1] is None:
+        kept[1] = list(_walk(node))
+    return iter(kept[1])
+
+
+def _walk(node):
     stack = [node]
     pop, extend, stacked = stack.pop, stack.extend, _STACKED.__getitem__
     while stack:
