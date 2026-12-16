@@ -1,5 +1,5 @@
 # Finds the interface memory hacks of patches 1.24-1.28 (the MemHackAPI) and gives each one its Warcraft III 3.0 equivalent.
-import re
+import fast_rx as re
 
 
 LIBRARIES = (
