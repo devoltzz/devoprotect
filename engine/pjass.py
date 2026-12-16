@@ -10,8 +10,11 @@ import time
 
 PJASS_NAME = 'pjass' if sys.platform.startswith('linux') else 'pjass.exe'
 PJASS_NEXT_TO_MODULE = os.path.join(os.path.dirname(os.path.abspath(__file__)), PJASS_NAME)
-PJASS_DEFAULT = PJASS_NEXT_TO_MODULE if os.path.isfile(PJASS_NEXT_TO_MODULE) else os.path.normpath(os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', '..', 'terceiros', 'ffmpeg', 'bin', 'pjass.exe'))
+PJASS_BUILT_HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'cache', 'pjass',
+                                                 'pjass.exe'))
+PJASS_DEFAULT = PJASS_NEXT_TO_MODULE if os.path.isfile(PJASS_NEXT_TO_MODULE) else PJASS_BUILT_HERE if os.path.isfile(
+    PJASS_BUILT_HERE) else os.path.normpath(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), '..', '..', 'terceiros', 'ffmpeg', 'bin', 'pjass.exe'))
 REF_30 = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'ref', '3.0'))
 
 
@@ -21,11 +24,6 @@ def exe(pjass=None):
 
 def default_ref(root=None):
     return REF_30
-
-
-def prepare(origin, fname, tmp):
-    dst, n, _sha = _prepare_copy(origin, fname, tmp)
-    return dst, n
 
 
 _PREPARED = {}
@@ -199,18 +197,19 @@ def main(argv=None, root=None, ref=None, pjass=None, tmp=None):
                 print(
                     '*** G2 (the one that decides) is this file with the blizzard.j OF THE GAME (without --conjunto).'
                 )
-    paths = []
+    paths, shas = [], []
     tally = {}
     for orig, fname in sources:
-        dst, n = prepare(orig, fname, tmp)
+        dst, n, sha = _prepare_copy(orig, fname, tmp)
         if dst is None:
             print('MISSING: %s' % orig)
             return 2
         paths.append(dst)
+        shas.append(sha)
         tally[fname] = (orig, n)
         print('%-11s %8d lines  %s' % (fname, n, orig))
 
-    res = compiles(paths, pjass=pjass, tmp=tmp)
+    res = compiles(paths, pjass=pjass, tmp=tmp, _shas=shas)
 
     def traduz(lx):
         m = re.match(r'^([^()]+)\((\d+)\):\s*(.*)$', lx) or re.match(r'^((?:[A-Za-z]:)?[^:]*):(\d+):\s*(.*)$', lx)
