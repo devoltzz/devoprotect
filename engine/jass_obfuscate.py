@@ -34,6 +34,13 @@ SEGMENT = 250
 ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 VECTOR_CAP = 30000
 
+OPTIONS = ('j', 'output', 'output', 'common', 'blizzard', 'map_path', 'verification', 'seed', 'keep_names',
+           'keep_names', 'block_entry', 'piece_list', 'array-limit', 'ini-em', 'in_clear', 'pjass')
+FLAGS = ('no-names', 'no-strings', 'no-ids', 'short-names')
+ALIASES = {'output': 'output', 'keep_names': 'keep_names'}
+VALID_PIECES = ('character', 'word')
+ARRAY_LIMIT_MIN, ARRAY_LIMIT_MAX = 1, 32768
+
 
 def arg(fname, default_value=None):
     for a in sys.argv[1:]:
@@ -44,6 +51,37 @@ def arg(fname, default_value=None):
 
 def flag(fname):
     return ('--%s' % fname) in sys.argv[1:]
+
+
+def invalid_options(argv):
+    bad_ones, seen = [], {}
+    for a in argv[1:]:
+        fname = a[2:].split('=', 1)[0] if a.startswith('--') else None
+        if not ((fname in OPTIONS and '=' in a) or (fname in FLAGS and '=' not in a)):
+            bad_ones.append(a)
+            continue
+        canonical = ALIASES.get(fname, fname)
+        val = a.split('=', 1)[1] if '=' in a else ''
+        if canonical in seen:
+            former_id, v = seen[canonical]
+            if former_id == fname or v != val:
+                bad_ones.append(a)
+        else:
+            seen[canonical] = (fname, val)
+    for canonical, (fname, val) in seen.items():
+        if canonical == 'piece_list':
+            if val not in VALID_PIECES:
+                bad_ones.append('--%s=%s (expected %s)' % (fname, val, '|'.join(VALID_PIECES)))
+        elif canonical in ('seed', 'block_entry', 'array-limit'):
+            if not re.match(r'^-?\d+$', val):
+                bad_ones.append('--%s=%s (expected an integer)' % (fname, val))
+                continue
+            v = int(val)
+            if canonical == 'block_entry' and v < 1:
+                bad_ones.append('--block_entry=%d (expected >= 1)' % v)
+            elif canonical == 'array-limit' and not (ARRAY_LIMIT_MIN <= v <= ARRAY_LIMIT_MAX):
+                bad_ones.append('--array-limit=%d (expected %d..%d)' % (v, ARRAY_LIMIT_MIN, ARRAY_LIMIT_MAX))
+    return bad_ones
 
 
 TOKEN_KINDS = ('comment', 'str', 'raw', 'num', 'id', 'nl', 'ws', 'op')
@@ -338,10 +376,44 @@ def base36(v, alf, n=4):
     return ''.join(reversed(d))
 
 
+def executefunc_calls(line_list, texts, kinds, func_list):
+    literais, built = [], []
+    for f in func_list.values():
+        for li in range(f.li0 + 1, f.li1 or f.li0):
+            lin = line_list[li]
+            for p, ti in enumerate(lin):
+                if kinds[ti] != 'id' or texts[ti] != 'ExecuteFunc':
+                    continue
+                if p + 1 >= len(lin) or texts[lin[p + 1]] != '(':
+                    continue
+                q = on_close(lin, texts, p + 1)
+                if q is None:
+                    continue
+                a, b = p + 2, q - 1
+                ops = operands(lin, texts, a, b)
+                vals = [literal_only(lin, texts, kinds, x, y) for x, y in ops]
+                if all(v is not None for v in vals):
+                    literais.append((lin, a, b, ''.join(vals), f.fname))
+                else:
+                    prefix = vals[0] if len(vals) > 1 and vals[0] is not None else ''
+                    suffix = vals[-1] if len(vals) > 1 and vals[-1] is not None else ''
+                    built.append((lin, a, b, prefix, suffix, f.fname))
+    return literais, built
+
+
 def main():
     t0 = time.time()
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 2
+    bad_ones = invalid_options(sys.argv)
+    if bad_ones:
+        print('ERROR: unknown or malformed option: %s' % ' '.join(bad_ones), file=sys.stderr)
+        print('usage: python ofusca_jass.py --j=<war3map.j> --output=<release.j> --common=<common.j> '
+              '--blizzard=<Blizzard.j> [options]; see the docstring', file=sys.stderr)
+        return 2
     entry = arg('j')
-    output = arg('output')
+    output = arg('output') or arg('output')
     common = arg('common')
     blizz = arg('blizzard')
     if not (entry and output and common and blizz):
@@ -357,8 +429,9 @@ def main():
     do_strings = not flag('no-strings')
     do_ids = not flag('no-ids')
     block_entry = int(arg('block_entry', '4000'))
+    arr_limit = int(arg('array-limit', VECTOR_CAP))
     piece_rx = WORD_PIECE if arg('piece_list', 'character') == 'word' else PIECE
-    keep_names = set(x for x in (arg('keep_names', '') or '').split(',') if x)
+    keep_names = set(x for x in (arg('keep_names') or arg('keep_names') or '').split(',') if x)
 
     kinds, texts = tokenize(body_text)
     line_list, inv_slot = lines_of(kinds, texts)
@@ -366,6 +439,7 @@ def main():
     if li_globals_ is None or li_endglobals_ is None or 'main' not in func_list:
         raise SystemExit('ERROR: expected a globals block and the main function')
     engine = engine_ids([common, blizz])
+    keep_f = set(['main', 'config']) | keep_names | engine | natives
     print('input: %s (%d B, %d lines, %d tokens); functions %d, globals %d, natives %d; seed %d'
           % (entry, len(raw_bytes), len(line_list), len(kinds), len(func_list), len(globals_block), len(natives), seed))
 
@@ -373,6 +447,7 @@ def main():
     for f in func_list.values():
         for li in range(f.li0, (f.li1 or f.li0) + 1):
             owner[li] = f
+    ef_literals, ef_dynamic = executefunc_calls(line_list, texts, kinds, func_list)
 
     called = {}
     for f in func_list.values():
@@ -387,13 +462,10 @@ def main():
                     prev = texts[lin[p - 1]] if p > 0 else ''
                     if next_item == '(' or prev == 'function':
                         tgt.add(texts[ti])
-                elif texts[ti] == 'ExecuteFunc' and next_item == '(':
-                    q = on_close(lin, texts, p + 1)
-                    if q is not None:
-                        vals = [literal_only(lin, texts, kinds, x, y) for x, y in operands(lin, texts, p + 2, q - 1)]
-                        if all(v is not None for v in vals) and ''.join(vals) in func_list:
-                            tgt.add(''.join(vals))
         called[f.fname] = tgt
+    for lin, a, b, fname, owner_fn in ef_literals:
+        if fname in func_list:
+            called[owner_fn].add(fname)
     fm = func_list['main']
     li_first = None
     init_locals = []
@@ -442,14 +514,39 @@ def main():
             if kinds[lin[p]] == 'id' and fname in func_list and fname != 'main' and \
                     ((p + 1 < len(lin) and texts[lin[p + 1]] == '(') or texts[lin[p - 1]] == 'function'):
                 roots.append(fname)
+    if init_in and init_in != 'main' and 'main' not in roots:
+        roots.append('main')
     early_funcs = set()
-    stack = roots
-    while stack:
-        n = stack.pop()
-        if n in early_funcs:
-            continue
-        early_funcs.add(n)
-        stack.extend(called.get(n, ()))
+    keep_ef = set()
+
+    def close_early(first_pos):
+        stack = list(first_pos)
+        while stack:
+            n = stack.pop()
+            if n in early_funcs or n == init_in:
+                continue
+            early_funcs.add(n)
+            stack.extend(called.get(n, ()))
+
+    close_early(roots)
+    resolved = set()
+    while True:
+        early_patterns = set((pa, su) for _, _, _, pa, su, owner_fn in ef_dynamic if owner_fn in early_funcs)
+        if not early_patterns:
+            break
+        new_ones = [n for n in order if n not in resolved and
+                    any(n.startswith(pa) and n.endswith(su) for pa, su in early_patterns)]
+        if not new_ones:
+            break
+        for n in new_ones:
+            resolved.add(n)
+            if n not in keep_f:
+                keep_ef.add(n)
+        close_early([n for n in new_ones if n != init_in])
+    if keep_ef:
+        keep_f |= keep_ef
+        print('WARNING: ExecuteFunc built in code that runs before the decoder: %d function(s) keep their name (%s)'
+              % (len(keep_ef), ', '.join(sorted(keep_ef)[:10]) + (' ...' if len(keep_ef) > 10 else '')))
 
     frozen = set()
     read_early = set()
@@ -539,20 +636,81 @@ def main():
     )
     short_names = flag('short-names')
     ger = (ShortGenerator if short_names else Generator)(rng, forbidden)
-    keep_f = set(['main', 'config']) | keep_names | engine | natives
     fmap, gmap = {}, {}
     fallback_fdf = {}
+    li_global_decl = set(g['li'] for g in globals_block)
     if do_names and short_names:
         uses = collections.Counter(texts[ti] for ti, k in enumerate(kinds) if k == 'id')
         f_names = [n for n in order if n not in keep_f]
         trigger_names = [g['fname'] for g in globals_block
                          if g['fname'] not in keep_names and g['fname'] not in engine and g['fname'] not in keep_var]
         tally = dict((n, uses.get(n, 0)) for n in f_names + trigger_names)
-        n_str = sum(1 for k in kinds if k == 'str')
-        tally.update({'\0V_S0': n_str, '\0V_S1': 1, '\0V_S2': 1, '\0V_S3': 1,
-                      '\0V_I': sum(1 for k in kinds if k == 'raw'), '\0V_T': 1,
-                      '\0F_D': len(set(texts[ti] for ti, k in enumerate(kinds) if k == 'str')), '\0F_R': 1,
-                      '\0F_INI': 1, '\0F_NAME': 1, '\0H_ALF': 1, '\0H_NAME': 1})
+        s_tokens = r_tokens = 0
+        seen_strings, seen_raws = set(), set()
+        if do_strings or do_ids:
+            for li, lin in enumerate(line_list):
+                if li in li_global_decl:
+                    continue
+                for ti in lin:
+                    if ti in frozen:
+                        continue
+                    k = kinds[ti]
+                    if k == 'str' and do_strings:
+                        s = texts[ti]
+                        if s == '""':
+                            continue
+                        s_tokens += 1
+                        c = content(s)
+                        if c not in seen_strings:
+                            seen_strings.add(c)
+                    elif k == 'raw' and do_ids:
+                        r_tokens += 1
+                        c = content(texts[ti])
+                        if c not in seen_raws:
+                            seen_raws.add(c)
+        conv_strings = conv_raws = 0
+        conv_vals_strings, conv_vals_raws = set(), set()
+        for fname, ti in converted.items():
+            c = content(texts[ti])
+            if kinds[ti] == 'str':
+                conv_strings += 1
+                conv_vals_strings.add(c)
+            else:
+                conv_raws += 1
+                conv_vals_raws.add(c)
+        expected_patterns = set((pa, su) for _, _, _, pa, su, owner_fn in ef_dynamic)
+        expected_table = (
+            [n for n in f_names if any(n.startswith(pa) and n.endswith(su) for pa, su in expected_patterns)]
+            if do_names
+            else []
+        )
+        strings_encrypted = set(expected_table) | conv_vals_strings
+        if do_strings:
+            strings_encrypted |= seen_strings
+        ciphered_raws = set(conv_vals_raws)
+        if do_ids:
+            ciphered_raws |= seen_raws
+        c_strings = (s_tokens if do_strings else 0) + conv_strings + (len(expected_table) if expected_table else 0)
+        d_u = len(strings_encrypted)
+        p_strings = sum(len(piece_list(c, piece_rx)) for c in strings_encrypted)
+        c_raws = (r_tokens if do_ids else 0) + conv_raws
+        d_raws = len(ciphered_raws)
+        need_table = do_names and bool(expected_table)
+        need_string_decoder = bool(strings_encrypted)
+        need_raw_decoder = bool(ciphered_raws)
+        if need_string_decoder:
+            tally['\0V_S0'] = max(1, c_strings)
+            tally['\0V_T'] = max(1, p_strings)
+            tally['\0F_D'] = max(1, d_u)
+            if need_table:
+                tally['\0F_NAME'] = len(ef_dynamic) + 1
+                tally['\0H_NAME'] = 2 * len(expected_table) + 5
+        if need_raw_decoder:
+            tally['\0V_I'] = max(1, c_raws)
+            tally['\0F_R'] = d_raws + 1
+            tally['\0H_ALF'] = 39
+        if need_string_decoder or need_raw_decoder:
+            tally['\0F_INI'] = 1
         short_record = ger.ranking(tally)
         for n in f_names:
             fmap[n] = short_record[n]
@@ -584,32 +742,17 @@ def main():
     patterns = set()
     dynamic_fields = []
     n_ef_literal = n_ef_dynamic = 0
-    for f in func_list.values():
-        for li in range(f.li0 + 1, f.li1 or f.li0):
-            lin = line_list[li]
-            for p, ti in enumerate(lin):
-                if kinds[ti] != 'id' or texts[ti] != 'ExecuteFunc':
-                    continue
-                if p + 1 >= len(lin) or texts[lin[p + 1]] != '(':
-                    continue
-                q = on_close(lin, texts, p + 1)
-                a, b = p + 2, q - 1
-                ops = operands(lin, texts, a, b)
-                vals = [literal_only(lin, texts, kinds, x, y) for x, y in ops]
-                if all(v is not None for v in vals):
-                    fname = ''.join(vals)
-                    if fname in fmap:
-                        subst[lin[a]] = '"%s"' % fmap[fname]
-                        kinds[lin[a]] = 'str'
-                        for c in range(a + 1, b + 1):
-                            to_delete.add(lin[c])
-                        n_ef_literal += 1
-                    continue
-                prefix = vals[0] if len(vals) > 1 and vals[0] is not None else ''
-                suffix = vals[-1] if len(vals) > 1 and vals[-1] is not None else ''
-                patterns.add((prefix, suffix))
-                dynamic_fields.append((lin[a], lin[b]))
-                n_ef_dynamic += 1
+    for lin, a, b, fname, owner_fn in ef_literals:
+        if fname in fmap:
+            subst[lin[a]] = '"%s"' % fmap[fname]
+            kinds[lin[a]] = 'str'
+            for c in range(a + 1, b + 1):
+                to_delete.add(lin[c])
+            n_ef_literal += 1
+    for lin, a, b, prefix, suffix, owner_fn in ef_dynamic:
+        patterns.add((prefix, suffix))
+        dynamic_fields.append((lin[a], lin[b]))
+        n_ef_dynamic += 1
     name_table = []
     if patterns and fmap:
         for orig, new in fmap.items():
@@ -647,7 +790,6 @@ def main():
 
     str_index, raw_index = {}, {}
     str_uses = raw_uses = 0
-    li_global_decl = set(g['li'] for g in globals_block)
     for li, lin in enumerate(line_list):
         if li in li_global_decl:
             continue
@@ -684,23 +826,57 @@ def main():
     rng.shuffle(raw_list)
     for k, c in enumerate(raw_list):
         raw_index[c] = k
-    arr_limit = int(arg('array-limit', VECTOR_CAP))
     if len(raw_list) > VECTOR_CAP:
         raise SystemExit('ERROR: %d distinct rawcodes exceed the cap of one vector' % len(raw_list))
 
-    n_str_vectors = max(1, (len(str_list) + arr_limit - 1) // arr_limit)
+    need_strings = bool(str_list)
+    need_raws = bool(raw_list)
+    need_table = bool(name_table)
+    need_conv = bool(converted)
+    need_init = need_strings or need_raws or need_table or need_conv
+
+    n_str_vectors = (len(str_list) + arr_limit - 1) // arr_limit if need_strings else 0
+    V_S, raw_arrays = [], []
+    V_I = V_T = F_D = F_R = F_INI = F_NAME = H_ALF = H_NAME = None
     if fallback_fdf:
         def new_piece(hash_key):
             return fallback_fdf.pop(hash_key, None) or ger.new(10, 16)
-        V_S = [new_piece('V_S%d' % i) for i in range(n_str_vectors)]
-        V_I, V_T, F_D, F_R, F_INI, F_NAME = [new_piece(k) for k in ('V_I', 'V_T', 'F_D', 'F_R', 'F_INI', 'F_NAME')]
-        H_ALF, H_NAME = new_piece('H_ALF'), new_piece('H_NAME')
+        if need_strings:
+            V_S = [new_piece('V_S%d' % i) for i in range(n_str_vectors)]
+        if need_raws:
+            V_I = new_piece('V_I')
+        if need_strings:
+            V_T, F_D = new_piece('V_T'), new_piece('F_D')
+        if need_raws:
+            F_R = new_piece('F_R')
+        if need_init:
+            F_INI = new_piece('F_INI')
+        if need_table:
+            F_NAME = new_piece('F_NAME')
+        if need_raws:
+            H_ALF = new_piece('H_ALF')
+        if need_table:
+            H_NAME = new_piece('H_NAME')
     else:
         new = lambda: ger.new(10, 16)
-        V_S = [new() for _ in range(n_str_vectors)]
-        V_I, V_T, F_D, F_R, F_INI, F_NAME = new(), new(), new(), new(), new(), new()
-        H_ALF, H_NAME = new(), new()
-    raw_arrays = [V_I] + [ger.new(10, 16) for _ in range((len(raw_list) - 1) // arr_limit)]
+        if need_strings:
+            V_S = [new() for _ in range(n_str_vectors)]
+        if need_raws:
+            V_I = new()
+        if need_strings:
+            V_T, F_D = new(), new()
+        if need_raws:
+            F_R = new()
+        if need_init:
+            F_INI = new()
+        if need_table:
+            F_NAME = new()
+        if need_raws:
+            H_ALF = new()
+        if need_table:
+            H_NAME = new()
+    if need_raws:
+        raw_arrays = [V_I] + [ger.new(10, 16) for _ in range((len(raw_list) - 1) // arr_limit)]
 
     def ref_s(c):
         k = str_index[c]
@@ -741,6 +917,9 @@ def main():
     rng.shuffle(table)
     if len(table) >= MODULUS:
         raise SystemExit('ERROR: %d distinct pieces exceed the modulus %d' % (len(table), MODULUS))
+    if len(table) > arr_limit:
+        raise SystemExit('ERROR: %d distinct pieces exceed --array-limit=%d (the piece table is a single array; '
+                         'raise --array-limit or use --piece_list=character)' % (len(table), arr_limit))
     if len(table) > 32000:
         raise SystemExit('ERROR: %d distinct pieces exceed the cap of one vector' % len(table))
     pos = dict((x, i) for i, x in enumerate(table))
@@ -868,18 +1047,20 @@ def main():
                 out_l.append('string array %s' % v)
             for v in raw_arrays:
                 out_l.append('integer array %s' % v)
-            out_l.append('string array %s' % V_T)
-            out_l.append('hashtable %s=InitHashtable()' % H_ALF)
-            if name_table:
+            if V_T:
+                out_l.append('string array %s' % V_T)
+            if H_ALF:
+                out_l.append('hashtable %s=InitHashtable()' % H_ALF)
+            if H_NAME:
                 out_l.append('hashtable %s=InitHashtable()' % H_NAME)
             out_l.append('endglobals')
             continue
-        if li == li_first_function:
+        if li == li_first_function and F_INI:
             out_l.extend(new_pieces(locals()))
         if not lin:
             continue
         f = owner[li]
-        if li == li_first:
+        if li == li_first and F_INI:
             out_l.append('call %s()' % F_INI)
         if li in outside_globals:
             g = by_line[li]
@@ -894,7 +1075,7 @@ def main():
     out_text = '\n'.join(out_l) + '\n'
     open(output, 'wb').write(out_text.encode('utf-8', 'surrogateescape'))
     print('strings: %d ocorrencia(s) de %d literal(is), %d pieces (%d distinct); rawcodes: %d ocorrencia(s) de %d'
-          % (str_uses, len(str_list), n_pieces, len(table), raw_uses, len(raw_list)))
+          % (str_uses, len(str_list), n_pieces, len(table) if need_strings else 0, raw_uses, len(raw_list)))
     print('names: %d functions, %d globals, %d locals/parameters; converted globals: %d; frozen: %d tokens'
           % (len(fmap), len(gmap), sum(len(f.new_ones) for f in func_list.values()), len(converted), len(frozen)))
     print('output: %s (%d B, %d lines) in %.1fs' % (output, len(out_text.encode('utf-8', 'surrogateescape')),
@@ -933,7 +1114,7 @@ def lua_lit(s):
 
 
 def write_verification(file_path, str_list, raw_list, rawval, ref_s, ref_r, name_table, fmap, patterns, F_NAME):
-    line_list = ['__esp = { s = {}, r = {}, nomes = {}, fn = %s }' % lua_lit(F_NAME)]
+    line_list = ['__esp = { s = {}, r = {}, nomes = {}, fn = %s }' % lua_lit(F_NAME or '')]
     for c in str_list:
         line_list.append('__esp.s[#__esp.s + 1] = { %s, %s }' % (lua_lit(ref_s(c)), lua_lit(jass_value(c))))
     for c in raw_list:
@@ -977,70 +1158,76 @@ def new_pieces(L):
     name_table, converted, gmap, texts, kinds = L['name_table'], L['converted'], L['gmap'], L['texts'], L['kinds']
     n = ger.new
     out = []
-    u = set()
-    e, x, p, v, r, c, m, q, t, h = [n(3, 9, u) for _ in range(10)]
-    one = ['if %s<0 then' % v,
-           'set %s=%s+%d' % (v, v, MODULUS),
-           'endif',
-           'set %s=%s+%s[%s]' % (c, c, V_T, v),
-           'set %s=%s+%d' % (x, x, step),
-           'if %s>=%d then' % (x, MODULUS),
-           'set %s=%s-%d' % (x, x, MODULUS),
-           'endif']
-    out += ['function %s takes integer %s,string %s returns string' % (F_D, x, e),
-            'local integer %s=StringLength(%s)' % (q, e),
-            'local integer %s=0' % p,
-            'local integer %s' % v,
-            'local integer %s' % t,
-            'local integer %s' % h,
-            'local string %s=""' % r,
-            'local string %s=""' % c,
-            'local integer %s=0' % m,
-            'loop',
-            'exitwhen %s>=%s' % (p, q),
-            'set %s=S2I(SubString(%s,%s,%s+%d))' % (t, e, p, p, 2 * WIDTH),
-            'set %s=%s/%d' % (h, t, 10 ** WIDTH),
-            'set %s=%s-%s' % (v, h, x)] + one + [
-            'set %s=%s-%s*%d-%s' % (v, t, h, 10 ** WIDTH, x)] + one + [
-            'set %s=%s+%d' % (p, p, 2 * WIDTH),
-            'set %s=%s+1' % (m, m),
-            'if %s==8 then' % m,
-            'set %s=%s+%s' % (r, r, c),
-            'set %s=""' % c,
-            'set %s=0' % m,
-            'endif',
-            'endloop',
-            'return %s+%s' % (r, c),
-            'endfunction']
-    u = set()
-    k, e2, i, hi, lo, a, b = [n(3, 9, u) for _ in range(7)]
-    out += ['function %s takes integer %s,string %s returns integer' % (F_R, k, e2),
-            'local integer %s=0' % i,
-            'local integer %s=0' % hi,
-            'local integer %s=0' % lo,
-            'local integer %s=%s*%d+%d' % (a, k, a1, b1),
-            'local integer %s=%s*%d+%d' % (b, k, a2, b2),
-            'set %s=%s-(%s/65536)*65536' % (a, a, a),
-            'set %s=%s-(%s/65536)*65536' % (b, b, b),
-            'loop',
-            'exitwhen %s>=4' % i,
-            'set %s=%s*36+LoadInteger(%s,0,StringHash(SubString(%s,%s,%s+1)))' % (hi, hi, H_ALF, e2, i, i),
-            'set %s=%s*36+LoadInteger(%s,0,StringHash(SubString(%s,%s+4,%s+5)))' % (lo, lo, H_ALF, e2, i, i),
-            'set %s=%s+1' % (i, i),
-            'endloop',
-            'set %s=%s-%s' % (hi, hi, a),
-            'if %s<0 then' % hi,
-            'set %s=%s+65536' % (hi, hi),
-            'endif',
-            'set %s=%s-%s' % (lo, lo, b),
-            'if %s<0 then' % lo,
-            'set %s=%s+65536' % (lo, lo),
-            'endif',
-            'if %s>=32768 then' % hi,
-            'return (%s-65536)*65536+%s' % (hi, lo),
-            'endif',
-            'return %s*65536+%s' % (hi, lo),
-            'endfunction']
+    need_strings = F_D is not None
+    need_raws = F_R is not None
+    if not (need_strings or need_raws or converted):
+        return []
+    if need_strings:
+        u = set()
+        e, x, p, v, r, c, m, q, t, h = [n(3, 9, u) for _ in range(10)]
+        one = ['if %s<0 then' % v,
+               'set %s=%s+%d' % (v, v, MODULUS),
+               'endif',
+               'set %s=%s+%s[%s]' % (c, c, V_T, v),
+               'set %s=%s+%d' % (x, x, step),
+               'if %s>=%d then' % (x, MODULUS),
+               'set %s=%s-%d' % (x, x, MODULUS),
+               'endif']
+        out += ['function %s takes integer %s,string %s returns string' % (F_D, x, e),
+                'local integer %s=StringLength(%s)' % (q, e),
+                'local integer %s=0' % p,
+                'local integer %s' % v,
+                'local integer %s' % t,
+                'local integer %s' % h,
+                'local string %s=""' % r,
+                'local string %s=""' % c,
+                'local integer %s=0' % m,
+                'loop',
+                'exitwhen %s>=%s' % (p, q),
+                'set %s=S2I(SubString(%s,%s,%s+%d))' % (t, e, p, p, 2 * WIDTH),
+                'set %s=%s/%d' % (h, t, 10 ** WIDTH),
+                'set %s=%s-%s' % (v, h, x)] + one + [
+                'set %s=%s-%s*%d-%s' % (v, t, h, 10 ** WIDTH, x)] + one + [
+                'set %s=%s+%d' % (p, p, 2 * WIDTH),
+                'set %s=%s+1' % (m, m),
+                'if %s==8 then' % m,
+                'set %s=%s+%s' % (r, r, c),
+                'set %s=""' % c,
+                'set %s=0' % m,
+                'endif',
+                'endloop',
+                'return %s+%s' % (r, c),
+                'endfunction']
+    if need_raws:
+        u = set()
+        k, e2, i, hi, lo, a, b = [n(3, 9, u) for _ in range(7)]
+        out += ['function %s takes integer %s,string %s returns integer' % (F_R, k, e2),
+                'local integer %s=0' % i,
+                'local integer %s=0' % hi,
+                'local integer %s=0' % lo,
+                'local integer %s=%s*%d+%d' % (a, k, a1, b1),
+                'local integer %s=%s*%d+%d' % (b, k, a2, b2),
+                'set %s=%s-(%s/65536)*65536' % (a, a, a),
+                'set %s=%s-(%s/65536)*65536' % (b, b, b),
+                'loop',
+                'exitwhen %s>=4' % i,
+                'set %s=%s*36+LoadInteger(%s,0,StringHash(SubString(%s,%s,%s+1)))' % (hi, hi, H_ALF, e2, i, i),
+                'set %s=%s*36+LoadInteger(%s,0,StringHash(SubString(%s,%s+4,%s+5)))' % (lo, lo, H_ALF, e2, i, i),
+                'set %s=%s+1' % (i, i),
+                'endloop',
+                'set %s=%s-%s' % (hi, hi, a),
+                'if %s<0 then' % hi,
+                'set %s=%s+65536' % (hi, hi),
+                'endif',
+                'set %s=%s-%s' % (lo, lo, b),
+                'if %s<0 then' % lo,
+                'set %s=%s+65536' % (lo, lo),
+                'endif',
+                'if %s>=32768 then' % hi,
+                'return (%s-65536)*65536+%s' % (hi, lo),
+                'endif',
+                'return %s*65536+%s' % (hi, lo),
+                'endfunction']
     if name_table:
         u = set()
         s, h = n(3, 9, u), n(3, 9, u)
@@ -1077,50 +1264,57 @@ def new_pieces(L):
         out.extend(lines_)
         out.append('endfunction')
 
-    lt = []
-    for idx, piece in enumerate(table):
-        lt.append('set %s[%d]="%s"' % (V_T, idx, piece))
-        if len(lt) >= 4000:
+    if need_strings:
+        lt = []
+        for idx, piece in enumerate(table):
+            lt.append('set %s[%d]="%s"' % (V_T, idx, piece))
+            if len(lt) >= 4000:
+                new_block(lt)
+                lt = []
+        if lt:
             new_block(lt)
-            lt = []
-    if lt:
-        new_block(lt)
-    la = ['call SaveInteger(%s,0,StringHash("%s"),%d)' % (H_ALF, ch, alf.index(ch)) for ch in alf]
-    lr = list(la)
-    for c in raw_list:
-        lr.append('set %s=%s' % (ref_r(c), encrypt_raw(c)))
-        if len(lr) >= 800:
+    if need_raws:
+        la = ['call SaveInteger(%s,0,StringHash("%s"),%d)' % (H_ALF, ch, alf.index(ch)) for ch in alf]
+        lr = list(la)
+        for c in raw_list:
+            lr.append('set %s=%s' % (ref_r(c), encrypt_raw(c)))
+            if len(lr) >= 800:
+                new_block(lr)
+                lr = []
+        if lr:
             new_block(lr)
-            lr = []
-    if lr:
-        new_block(lr)
-    ls = []
-    custo = 0
-    for c in str_list:
-        ls.append('set %s=%s' % (ref_s(c), cipher(c)))
-        custo += len(L['pieces_of'][c]) + 4
-        if custo >= block_entry:
+    if need_strings:
+        ls = []
+        custo = 0
+        for c in str_list:
+            ls.append('set %s=%s' % (ref_s(c), cipher(c)))
+            custo += len(L['pieces_of'][c]) + 4
+            if custo >= block_entry:
+                new_block(ls)
+                ls = []
+                custo = 0
+        if ls:
             new_block(ls)
-            ls = []
-            custo = 0
-    if ls:
-        new_block(ls)
-    txt_ln = []
-    for orig, nv, slot in hash_groups(name_table):
-        txt_ln.append('call SaveStr(%s,StringHash(%s),%d,"%s")' % (H_NAME, ref_s(orig), slot, nv))
-        txt_ln.append('call SaveStr(%s,StringHash(%s),%d,%s)' % (H_NAME, ref_s(orig), slot + 1, ref_s(orig)))
-        if len(txt_ln) >= 3000:
+    if name_table:
+        txt_ln = []
+        for orig, nv, slot in hash_groups(name_table):
+            txt_ln.append('call SaveStr(%s,StringHash(%s),%d,"%s")' % (H_NAME, ref_s(orig), slot, nv))
+            txt_ln.append('call SaveStr(%s,StringHash(%s),%d,%s)' % (H_NAME, ref_s(orig), slot + 1, ref_s(orig)))
+            if len(txt_ln) >= 3000:
+                new_block(txt_ln)
+                txt_ln = []
+        if txt_ln:
             new_block(txt_ln)
-            txt_ln = []
-    if txt_ln:
-        new_block(txt_ln)
-    lg = []
-    for fname, ti in converted.items():
-        tgt = gmap.get(fname, fname)
-        c = texts[ti][1:-1]
-        lg.append('set %s=%s' % (tgt, ref_s(c) if kinds[ti] == 'str' else ref_r(c)))
-    if lg:
-        new_block(lg)
+    if converted:
+        lg = []
+        for fname, ti in converted.items():
+            tgt = gmap.get(fname, fname)
+            c = texts[ti][1:-1]
+            lg.append('set %s=%s' % (tgt, ref_s(c) if kinds[ti] == 'str' else ref_r(c)))
+        if lg:
+            new_block(lg)
+    if not block_list:
+        return []
     out.append('function %s takes nothing returns nothing' % F_INI)
     for b_ in block_list:
         out.append('call ExecuteFunc("%s")' % b_)
