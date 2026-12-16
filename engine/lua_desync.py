@@ -162,29 +162,38 @@ def _run_calls(block, local_names=None):
 def _all_functions(tree):
     out = {}
     stack = [tree.body]
+    pop, push, extend, node_slots = stack.pop, stack.append, stack.extend, lua_ast.NODE_SLOTS.get
     while stack:
-        x = stack.pop()
-        if isinstance(x, lua_ast.FunctionStmt):
+        x = pop()
+        t = type(x)
+        slots = node_slots(t)
+        if slots is None:
+            if isinstance(x, list):
+                extend(x)
+        elif t is lua_ast.FunctionStmt:
             out[x.name] = x.body
-            stack.append(x.body)
-        elif isinstance(x, (lua_ast.AssignStmt, lua_ast.LocalStmt)):
-            targets = x.targets if isinstance(x, lua_ast.AssignStmt) else [lua_ast.Name(n) for n in x.names]
-            for i, v in enumerate(x.values or ()):
+            push(x.body)
+        elif t is lua_ast.AssignStmt or t is lua_ast.LocalStmt:
+            values = x.values or ()
+            for i, v in enumerate(values):
+                if type(v) is not lua_ast.FunctionExpr and type(v) is not lua_ast.Paren:
+                    continue
                 body = _fn_body(v)
-                if body is not None and i < len(targets) and isinstance(targets[i], lua_ast.Name):
-                    out.setdefault(targets[i].name, body)
-            stack.extend(v for v in (x.values or ()))
-        elif isinstance(x, list):
-            stack.extend(x)
-        elif isinstance(x, lua_ast.Node):
-            for cls in type(x).__mro__:
-                for slot in getattr(cls, '__slots__', ()):
-                    if slot not in ('line', 'comment', 'leading_comments', 'inner_comments', 'span'):
-                        v = getattr(x, slot, None)
-                        if isinstance(v, (list, lua_ast.Node)):
-                            stack.append(v)
-                        elif isinstance(v, tuple):
-                            stack.extend(v)
+                if body is None:
+                    continue
+                if t is lua_ast.LocalStmt:
+                    if i < len(x.names):
+                        out.setdefault(x.names[i], body)
+                elif i < len(x.targets) and type(x.targets[i]) is lua_ast.Name:
+                    out.setdefault(x.targets[i].name, body)
+            extend(values)
+        else:
+            for slot in slots:
+                v = getattr(x, slot)
+                if type(v) is tuple:
+                    extend(v)
+                else:
+                    push(v)
     return out
 
 
@@ -194,20 +203,19 @@ def _assigned_in_functions(tree, functions):
         stack = [body]
         while stack:
             x = stack.pop()
-            if isinstance(x, lua_ast.AssignStmt):
-                out.update(t.name for t in x.targets if isinstance(t, lua_ast.Name))
-            if isinstance(x, list):
-                stack.extend(x)
-            elif isinstance(x, lua_ast.Node):
-                for cls in type(x).__mro__:
-                    for slot in getattr(cls, '__slots__', ()):
-                        if slot in ('line', 'comment', 'leading_comments', 'inner_comments', 'span'):
-                            continue
-                        v = getattr(x, slot, None)
-                        if isinstance(v, (list, lua_ast.Node)):
-                            stack.append(v)
-                        elif isinstance(v, tuple):
-                            stack.extend(y for y in v if isinstance(y, (list, lua_ast.Node, tuple)))
+            slots = lua_ast.NODE_SLOTS.get(type(x))
+            if slots is None:
+                if isinstance(x, list):
+                    stack.extend(x)
+                continue
+            if type(x) is lua_ast.AssignStmt:
+                out.update(t.name for t in x.targets if type(t) is lua_ast.Name)
+            for slot in slots:
+                v = getattr(x, slot)
+                if type(v) is tuple:
+                    stack.extend(v)
+                else:
+                    stack.append(v)
     return out
 
 
