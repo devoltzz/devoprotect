@@ -214,7 +214,7 @@ def natives_patches():
 
 
 RX_JASS_NOISE = re.compile(r'//[^\n]*|"(?:[^"\\\n]|\\.)*"|\'[^\'\n]*\'')
-RX_IDENT = re.compile(r'\b[A-Za-z_]\w*\b')
+RX_WORD = re.compile(r'\w++')
 RX_RETURN_BUG = re.compile(r'(?m)^\s*function\s+\w+\s+takes\s+\w+\s+\w+\s+returns\s+\w+\s*\n\s*return\s+\w+\s*\n\s*'
                            r'return\s+(?:0|null|0\.0|false|"")\s*\n\s*endfunction')
 EDITOR_129 = 6060
@@ -224,12 +224,17 @@ RX_GLOBALS = re.compile(r'(?ms)^\s*globals\b(.*?)^\s*endglobals')
 RX_GLOBAL = re.compile(r'(?m)^\s*(?:constant\s+)?\w+\s+(?:array\s+)?(\w+)')
 
 
+_AT_LINE = dict((rx, re.compile(rx.pattern.replace('^', '\\n', 1).replace('(?ms)', '(?s)', 1).replace('(?m)', '', 1)
+                                .replace('^', '(?m:^)'))) for rx in (RX_FUNCTION, RX_GLOBALS, RX_NATIVE, RX_RETURN_BUG))
+
+
 def script_names(text):
-    clean = RX_JASS_NOISE.sub(' ', text.replace('\r\n', '\n').replace('\r', '\n'))
-    defined = set(RX_FUNCTION.findall(clean))
-    for block in RX_GLOBALS.findall(clean):
+    clean = '\n' + RX_JASS_NOISE.sub(' ', text.replace('\r\n', '\n').replace('\r', '\n'))
+    defined = set(_AT_LINE[RX_FUNCTION].findall(clean))
+    for block in _AT_LINE[RX_GLOBALS].findall(clean):
         defined.update(RX_GLOBAL.findall(block))
-    return set(RX_IDENT.findall(clean)), defined, set(RX_NATIVE.findall(clean))
+    words = set(n for n in set(RX_WORD.findall(clean)) if n[0] == '_' or (n[0].isascii() and n[0].isalpha()))
+    return words, defined, set(_AT_LINE[RX_NATIVE].findall(clean))
 
 
 def _bump(state, rng, reason, fine=None):
@@ -354,7 +359,7 @@ def detect_parts(w3i_bytes=None, script=None, language=None, objects=None, wtg=N
                 _bump(st, rng, 'the script uses %d natives or constants that came in %s or later (%s)' % (
                     len(names), '1.29' if rng == '1.29' else '1.30', ', '.join(names[:5]) +
                     (', ...' if len(names) > 5 else '')))
-        if RX_RETURN_BUG.search(script):
+        if _AT_LINE[RX_RETURN_BUG].search('\n' + script):
             st['return_bug'] = True
             if st['range'] == '1.24-1.28' and (newest is None or _key(newest) < (1, 24, 1)):
                 st['range'] = 'pre-1.24'
