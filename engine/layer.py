@@ -1,6 +1,7 @@
 # Assembles the port layer: the JASS parts that give the platform natives a body on Warcraft III 3.0.
 import os
-import re
+
+import fast_rx as re
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
