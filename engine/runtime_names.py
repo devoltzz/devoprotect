@@ -131,6 +131,28 @@ def _run(script, libs, budget, seconds, early, record, tree=None):
     return it
 
 
+def _native(text, libs, budget, seconds, early, total, sources, record):
+    import jass_eval
+    r = jass_eval.native_names(
+        text.encode('latin-1'),
+        jass_eval.libraries() if libs is None else libs,
+        dict((n, [i for i, _k in a]) for n, a in FILE_ARGUMENTS.items()),
+        sources,
+        budget,
+        seconds,
+        early,
+        total,
+    )
+    if r is None:
+        return None
+    kinds = dict((n, dict(a)) for n, a in FILE_ARGUMENTS.items())
+    record.extend((n, kinds[n][i], val, who) for n, i, val, who in r['records'])
+    stopped = {0: None, 1: 'the step budget (%d) ran out' % budget, 2: 'the time limit (%.0f s) ran out' % seconds}
+    return {'run': {'steps': r['steps'], 'stopped': stopped[r['stopped']], 'crashes': r['crashes'],
+                    'unknown_natives': r['unknown']},
+            'texts': dict((s, jass_eval._bytes_text(v) if v else v) for s, v in zip(sources, r['texts']))}
+
+
 def file_names(text, budget=600000, seconds=15.0, early=5.0, libs=None, deadline=None):
     text = _latin1(text)
     try:
@@ -152,27 +174,15 @@ def file_names(text, budget=600000, seconds=15.0, early=5.0, libs=None, deadline
         seen.add(key)
         items.append({'name': name, 'native': native, 'kind': kind, 'how': how, 'function': function, 'line': line})
 
-    record = []
-    it = None
-    try:
-        it = _run(text.encode('latin-1'), libs, budget, seconds, early, record, tree)
-    except Exception as e:
-        run = {'error': str(e)}
-    else:
-        run = {'steps': it.steps, 'stopped': it.stopped, 'crashes': len(it.crashes),
-               'unknown_natives': len(it.unknown)}
-    for native, kind, val, who in record:
-        add(_text(val), native, kind, 'ran', who, 0)
-    ran = len(items)
-
     templates = {}
     unresolved = [0]
+    literals = []
     ground = []
 
     def classify(expr, fname, native, kind, line, how, depth):
         if type(expr) is jass_ast.Literal:
             if expr.kind == 'string':
-                add(_text(jass_ast._unescape(expr.text[1:-1])), native, kind, 'literal', fname, line)
+                literals.append((_text(jass_ast._unescape(expr.text[1:-1])), native, kind, fname, line))
             return
         f = funcs.get(fname)
         params = set(n for _t, n in f.params) if f else set()
@@ -192,7 +202,18 @@ def file_names(text, budget=600000, seconds=15.0, early=5.0, libs=None, deadline
             return
         ground.append((expr, native, kind, fname, line, how))
 
-    calls = [(f, [n for n in jass_ast.walk(f) if type(n) is jass_ast.Call]) for f in tree.functions]
+    calls, quoted = [], set()
+    call_type, literal_type = jass_ast.Call, jass_ast.Literal
+    for part in tree.items:
+        found = []
+        for n in jass_ast.walk(part):
+            t = type(n)
+            if t is call_type:
+                found.append(n)
+            elif t is literal_type and n.kind == 'string':
+                quoted.add(n.text)
+        if type(part) is jass_ast.Function:
+            calls.append((part, found))
     for f, fcalls in calls:
         for c in fcalls:
             for idx, kind in FILE_ARGUMENTS.get(c.name, ()):
@@ -220,29 +241,52 @@ def file_names(text, budget=600000, seconds=15.0, early=5.0, libs=None, deadline
                     classify(_subst(expr, mapping), caller, native, kind, c.line or line, 'param', _round + 1)
         if not grew:
             break
-    evaluated = 0
-    if it is not None:
-        import jass_eval
+    sources = [jass_ast._ue(g[0]) for g in ground]
+    record = []
+    r = _native(text, libs, budget, seconds, early, deadline - time.time(),
+                list(dict.fromkeys(sources))[:MAX_EVAL], record)
+    if r is not None:
+        run = r['run']
+        text_of = r['texts'].get
+    else:
+        try:
+            it = _run(text.encode('latin-1'), libs, budget, seconds, early, record, tree)
+        except Exception as e:
+            run = {'error': str(e)}
+        else:
+            run = {'steps': it.steps, 'stopped': it.stopped, 'crashes': len(it.crashes),
+                   'unknown_natives': len(it.unknown)}
+
+            def text_of(src):
+                import jass_eval
+                if time.time() > deadline:
+                    return False
+                try:
+                    return it.text(src.encode('latin-1'))
+                except (jass_eval.JassError, RecursionError, KeyError, TypeError, ValueError):
+                    return None
+    for native, kind, val, who in record:
+        add(_text(val), native, kind, 'ran', who, 0)
+    ran = len(items)
+    for name, native, kind, fname, line in literals:
+        add(name, native, kind, 'literal', fname, line)
+    if 'error' not in run:
         cache = {}
-        for expr, native, kind, fname, line, how in ground:
-            if evaluated >= MAX_EVAL or time.time() > deadline:
+        late = False
+        for (expr, native, kind, fname, line, how), src in zip(ground, sources):
+            if late or len(cache) >= MAX_EVAL:
                 unresolved[0] += 1
                 continue
-            src = jass_ast._ue(expr)
             if src not in cache:
-                evaluated += 1
-                try:
-                    cache[src] = it.text(src)
-                except (jass_eval.JassError, RecursionError, KeyError, TypeError, ValueError):
-                    cache[src] = None
+                cache[src] = text_of(src)
+                late = cache[src] is False
             if cache[src]:
                 add(cache[src], native, kind, how, fname, line)
             else:
                 unresolved[0] += 1
     else:
         unresolved[0] += len(ground)
-    lits = set(_text(jass_ast._unescape(n.text[1:-1])) for n in jass_ast.walk(tree)
-               if type(n) is jass_ast.Literal and n.kind == 'string')
+    lits = set(_text(jass_ast._unescape(t[1:-1])) for t in quoted)
     for x in items:
         x['known'] = x['how'] == 'literal' or x['name'] in lits
     built = [x for x in items if not x['known']]
