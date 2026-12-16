@@ -1,4 +1,5 @@
 # Recovers file names from their hashes and from what the map itself mentions.
+import array
 import os
 import re
 
@@ -177,7 +178,65 @@ def slk_dir_file(data_bytes):
     return out
 
 
-def mine_bytes(data_bytes):
+_CITED = [None]
+
+
+def _native_cited():
+    if _CITED[0] is None:
+        try:
+            import jass_native
+            _CITED[0] = jass_native.load_names_cited() or False
+        except Exception:
+            _CITED[0] = False
+    return _CITED[0]
+
+
+def _slk_names(data_bytes):
+    return set(n for n in slk_dir_file(data_bytes) if not re.search(r'\.\.[\\/]', n))
+
+
+def _hash_words(a):
+    ht, n_ht = getattr(a, 'ht', None), getattr(a, 'hash_n_read', None)
+    if ht is None or n_ht is None:
+        return None
+    kept = getattr(a, '_hash_words', None)
+    if kept is None or kept[0] != n_ht or kept[1] is not ht:
+        kept = (n_ht, ht, array.array('I', ht[0:4 * n_ht]))
+        try:
+            a._hash_words = kept
+        except AttributeError:
+            pass
+    return kept[2]
+
+
+def cited_variants(datas, more=(), a=None):
+    names = set(more)
+    if not datas and not names:
+        return []
+    cite_call = _native_cited()
+    got = None
+    if cite_call:
+        for d in datas:
+            if d[:3] == b'ID;':
+                names |= _slk_names(d)
+        plain = sorted(n for n in names if n.isascii() and '\0' not in n)
+        got = cite_call(datas, plain, True, None if a is None else _hash_words(a))
+    if got is None:
+        for d in datas:
+            names |= _mine_python(d)
+        found, unexpanded = set(), names
+    else:
+        found, unexpanded = set(got[0]), set(got[1]).union(n for n in names if not n.isascii() or '\0' in n)
+    others = set()
+    for n in unexpanded:
+        others |= variants(n)
+    others = sorted(others)
+    if a is not None:
+        others = _with_hash_entry(a, others)
+    return sorted(found.union(others))
+
+
+def _mine_python(data_bytes):
     out = set()
     if data_bytes[:4] == b'MDLX':
         out |= mdx_textures(data_bytes)
@@ -340,29 +399,31 @@ def referenced_closure(a, seeds=None, log=None, mines=None):
     while work_queue:
         round_num += 1
         current, work_queue[:] = list(work_queue), []
-        candidates = set()
+        new_ones, datas, held, more = set(), [], 0, set()
         for n, d in read_in_batches(a, [(n, seen[n]) for n in current if mines is None or mines(n)]):
             if isinstance(d, Exception):
                 continue
             if d:
-                candidates |= mine_bytes(d[:16 * 1048576])
+                datas.append(d[:16 * 1048576])
+                held += len(datas[-1])
+                if held >= READ_BATCH_BYTES:
+                    new_ones.update(cited_variants(datas, (), a))
+                    datas, held = [], 0
                 if n.lower().endswith('war3map.lua') and d[:5] == b'--W3P':
                     try:
                         import packed_lua
-                        candidates |= set(packed_lua.paths(d))
+                        more |= set(packed_lua.paths(d))
                     except Exception:
                         pass
-        expanded = set()
-        for c in candidates:
-            expanded |= variants(c)
-        new_ones = _with_hash_entry(a, [c for c in sorted(expanded) if c not in seen])
+        new_ones.update(cited_variants(datas, more, a))
+        new_ones = [c for c in sorted(new_ones) if c not in seen]
         _validate_ahead(a, new_ones, keys)
         for c in new_ones:
             accept(c)
         if log:
             log(
                 'closure, round %d: %d candidates, +%d referenced (total %d)'
-                % (round_num, len(expanded), len(work_queue), len(seen))
+                % (round_num, len(new_ones), len(work_queue), len(seen))
             )
     return seen
 
