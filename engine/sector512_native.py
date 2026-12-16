@@ -9,7 +9,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUTPUT = os.path.normpath(os.path.join(HERE, '..', 'cache', 'sector512_native'))
 DLL = 'setor512.so' if sys.platform.startswith('linux') else 'setor512.dll'
 VERSION = 'zopfli=1.0.3|zlib-ng=2.2.4'
-MODES = {'zopfli': 0, 'zlib9': 1}
+MODES = {'zopfli': 0, 'zlib9': 1, 'zopfli3': 2, 'quick': 3}
+QUICK_VERSION = 'quick=1'
 _NAT = [None]
 
 
@@ -47,6 +48,7 @@ def _through_js():
             out.append(b[pos:pos + k])
             pos += k
         return out
+    sector_slice.modes = tuple(MODES)
     return sector_slice
 
 
@@ -59,6 +61,9 @@ def _by_dll():
         try:
             dll = ctypes.CDLL(p)
             f = dll.s512_fatia
+            if dll.s512_modes() < len(MODES):
+                continue
+            modes = ('quick',) if hasattr(dll, 's512_quick_only') else tuple(MODES)
         except (OSError, AttributeError):
             continue
         f.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
@@ -80,6 +85,7 @@ def _by_dll():
                 pieces.append(raw[pos:pos + t])
                 pos += t
             return pieces
+        sector_slice.modes = modes
         return sector_slice
     return None
 
