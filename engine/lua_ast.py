@@ -249,6 +249,11 @@ class Table(Node):
         self.fields, self.line = fields, line
 
 
+NODE_SLOTS = {LocalStmt: ('values',), AssignStmt: ('targets', 'values'), CallStmt: ('call',), FunctionStmt: ('body',),
+              IfStmt: ('branches',), WhileStmt: ('cond', 'body'), NumericForStmt: ('start', 'stop', 'step', 'body'),
+              GenericForStmt: ('exprs', 'body'), RepeatStmt: ('body', 'cond'), DoStmt: ('body',),
+              ReturnStmt: ('values',), Index: ('base', 'key'), Call: ('func', 'args'), FunctionExpr: ('body',),
+              Unary: ('operand',), Binary: ('left', 'right'), Paren: ('inner',), Table: ('fields',)}
 class Chunk:
     __slots__ = ('body', 'functions', 'comments')
 
