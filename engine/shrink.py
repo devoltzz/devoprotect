@@ -35,7 +35,8 @@ KINDS = (('models', ('.mdx', '.mdl')),
                    '.ini', '.w3o')))
 SAMPLE = 4 << 20
 OPTIONS = {'recompress': True, 'blp': True, 'dedup': True}
-POOL_PACK = {'zopfli': 256 << 10}
+POOL_PACK = {'zopfli': 256 << 10, 'zopfli3': 256 << 10, 'quick': 256 << 10}
+QUICK_SLICE = 16
 POOL_PACK_OTHER = 16 << 20
 POOL_BLP = 128 << 10
 BLP_WHY = {'not a BLP1 JPEG': 'not a BLP1 JPEG', 'no mipmap': 'no mipmap',
@@ -196,7 +197,7 @@ def _sampled(a, kept, data, kinds, sha, stored, sector):
                 break
             total += len(data[bi])
             r = _raw(a, bi, sector)
-            n = len(_pack({0: data[bi]}, sector, 'zlib9', None, _nothing)[0][0])
+            n = len(_pack({0: data[bi]}, sector, 'zlib9', None, _nothing, keep=False)[0][0])
             num += min(n, r[1]) if r is not None else n
             den += stored[bi][1]
         ratio = float(num) / den if den else 1.0
@@ -276,10 +277,43 @@ def _fatia_n(args):
     return i, sector_pack._slice(job)
 
 
-def _pack(items, sector, cod, pool, progress):
+def _zlib_size(args):
+    content, sector = args
+    return sum(min(sector, len(zlib.compress(content[s:s + sector], 9))) for s in range(0, len(content), sector))
+
+
+def _smaller_texture(pack, sector, workers):
+    hs = [h for way, h in pack if way == 'new' and ('old', h) in pack]
+    both = [(pack[(way, h)], sector) for h in hs for way in ('old', 'new')]
+    if workers > 1 and len(both) > 2:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(workers) as threads:
+            sizes = list(threads.map(_zlib_size, both))
+    else:
+        sizes = [_zlib_size(x) for x in both]
+    for k, h in enumerate(hs):
+        del pack[('old' if sizes[2 * k + 1] < sizes[2 * k] else 'new', h)]
+
+
+def _keep_packed(cache, blocks):
+    def one(item):
+        try:
+            cache.save('shrink', *item)
+        except OSError:
+            pass
+    if sys.platform == 'emscripten' or len(blocks) < 8:
+        for item in blocks.items():
+            one(item)
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as threads:
+        list(threads.map(one, blocks.items()))
+
+
+def _pack(items, sector, cod, pool, progress, keep=True):
     out, jobs, owner = {}, [], []
-    step = sector_pack.SLICE * sector
-    cache = _cache()
+    step = (QUICK_SLICE if cod == 'quick' else sector_pack.SLICE) * sector
+    cache = _cache() if keep else None
     assin = '%s|setor=%d' % (sector_pack.signature(cod, 8), sector)
     chaves = {}
     for k, c in items.items():
@@ -307,15 +341,18 @@ def _pack(items, sector, cod, pool, progress):
     parts = collections.defaultdict(list)
     for k, r in zip(owner, feitas):
         parts[k].extend(r)
+    stored = {}
     for n, (k, ps) in enumerate(parts.items()):
         if n % 20 == 0:
             progress('Storing the compressed files %d/%d' % (n, len(parts)))
         out[k] = (sector_pack.build_block(ps), F_EXISTS | F_COMPRESS)
         if k in chaves:
-            try:
-                cache.save('shrink', chaves[k], out[k][0])
-            except OSError:
-                pass
+            stored[chaves[k]] = out[k][0]
+            if len(stored) >= 512:
+                _keep_packed(cache, stored)
+                stored = {}
+    if stored:
+        _keep_packed(cache, stored)
     return out
 
 
@@ -372,8 +409,17 @@ def _plan(a, kept, data, opts, sector, cod, progress, sha):
                 pack[('old', h)] = by_sha[h]
             if h in new:
                 pack[('new', h)] = new[h]
-        if pool is None and workers > 1 and _fora_do_cache(pack, sector, cod) > POOL_PACK.get(cod, POOL_PACK_OTHER):
-            pool = _pool(workers)
+        if opts['recompress'] and cod in ('zopfli3', 'quick'):
+            _smaller_texture(pack, sector, workers)
+        if workers > 1 and (pool is None or cod == 'quick') and \
+                _fora_do_cache(pack, sector, cod) > POOL_PACK.get(cod, POOL_PACK_OTHER):
+            if cod == 'quick':
+                if pool:
+                    pool.close()
+                    pool.join()
+                pool = sector_pack._Threads(workers)
+            else:
+                pool = _pool(workers)
         packed = _pack(pack, sector, cod, pool, progress)
     finally:
         if pool:
@@ -387,12 +433,12 @@ def _plan(a, kept, data, opts, sector, cod, progress, sha):
         if ('old', h) in packed:
             b, fl = packed[('old', h)]
             cands.append((len(b), 1, ('packed', b, fl)))
-        best = min(cands, key=lambda c: (c[0], c[1]))
+        best = min(cands, key=lambda c: (c[0], c[1])) if cands else None
         content = data[m[0]]
         if h in new:
-            b, fl = packed[('new', h)]
-            if len(b) < best[0]:
-                blp_saved += best[0] - len(b)
+            b, fl = packed.get(('new', h), (None, 0))
+            if b is not None and (best is None or len(b) < best[0]):
+                blp_saved += (best[0] if best else _stored(a, m[0])[1]) - len(b)
                 best, content = (len(b), 1, ('packed', b, fl)), new[h]
                 rewritten.add(g)
             else:
@@ -443,6 +489,23 @@ def _write(part, a, kept, group_of, plan, shift):
     return dict((g, w[1]) for g, w in written.items())
 
 
+def _same_pair(pair):
+    import blp_huffman
+    return blp_huffman.same_texture(*pair)
+
+
+def _same_pixels(pairs):
+    n = _workers({})
+    pool = _pool(n) if n > 1 and sum(len(x) for x, _y in pairs) > POOL_BLP else None
+    if pool is None:
+        return [_same_pair(p) for p in pairs]
+    try:
+        return list(pool.imap(_same_pair, pairs, chunksize=8))
+    finally:
+        pool.close()
+        pool.join()
+
+
 def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progress, swapped=()):
     import blp_huffman
     b, err = _open(part)
@@ -461,6 +524,9 @@ def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progre
     if b.hash_n_read != hn or list(b.ht) != list(a.ht):
         return 'the hash table changed', None
     keep = set(kept)
+    pairs = dict((bi, (data[bi], plan[group_of[bi]][1])) for bi in kept if group_of[bi] in rewritten)
+    progress('Checking the textures')
+    proven = dict(zip(pairs, _same_pixels(list(pairs.values()))))
     for k, bi in enumerate(kept):
         if k % 500 == 0:
             progress('Checking the files %d/%d' % (k, len(kept)))
@@ -469,7 +535,7 @@ def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progre
         except Exception as e:
             return 'block %d does not read back (%s)' % (bi, e), None
         if group_of[bi] in rewritten:
-            if d != plan[group_of[bi]][1] or not blp_huffman.same_texture(data[bi], d):
+            if d != plan[group_of[bi]][1] or not proven[bi]:
                 return 'block %d (a rewritten texture) does not decode to the same pixels' % bi, None
         elif group_of[bi] in swapped:
             if d != plan[group_of[bi]][1]:
@@ -486,7 +552,9 @@ def _verify(part, a, kept, data, group_of, plan, rewritten, names, shift, progre
         if r is None or r[1] not in keep:
             continue
         x, y = a.read(n, bi=r[1]), b.read(n, bi=r[1])
-        if x != y and not (group_of[r[1]] in rewritten and blp_huffman.same_texture(x, y)) and \
+        if x != y and not (group_of[r[1]] in rewritten and
+                           (x == data[r[1]] and y == plan[group_of[r[1]]][1] and proven[r[1]] or
+                            blp_huffman.same_texture(x, y))) and \
                 not (group_of[r[1]] in swapped and y == plan[group_of[r[1]]][1]):
             return '%s does not read back equal by its name' % n, None
     try:
@@ -578,7 +646,6 @@ LOSSY_MIN_SIDE = 512
 
 def _half_texture(name, data):
     import io
-    import tempfile
     from PIL import Image
     low = name.lower()
     try:
@@ -595,14 +662,7 @@ def _half_texture(name, data):
                 im = None
             if im is None or im.size != (max(1, w // 2), max(1, h // 2)):
                 im = blpread.read_bytes(data, 0, info, name)[0].resize((max(1, w // 2), max(1, h // 2)), Image.LANCZOS)
-            fd, tmp = tempfile.mkstemp(suffix='.blp')
-            os.close(fd)
-            try:
-                blpwrite.save_blp(im, tmp, quality=90, alpha_bits=8 if info['alpha_bits'] else 0)
-                with open(tmp, 'rb') as f:
-                    out = f.read()
-            finally:
-                os.remove(tmp)
+            out = blpwrite.blp_jpeg_bytes(im, 90, 8 if info['alpha_bits'] else 0)[1]
         elif low.endswith('.tga'):
             im = Image.open(io.BytesIO(data))
             if max(im.size) < LOSSY_MIN_SIDE:
