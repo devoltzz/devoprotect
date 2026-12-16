@@ -1221,16 +1221,23 @@ def _recipe(
             if mpqread.Archive(new).read(fname) != obfuscated:
                 raise SystemExit('ABORT at step obfuscate: the script written in the map is not the obfuscated one')
             stages['obfuscate'] = contents(new, ref_names, base=stages[last], modified=(fname,))
+            if r.get('fallback'):
+                log('[obfuscate] WARNING: Lua hit a limit with the encrypted strings; fallback=%s (%s)' % (
+                    r['fallback'], (r.get('fallback_reason') or '')[:160]))
             on_close('obfuscate', 'ok', t0, last, 'obfuscate', {
                 'script': fname, 'bytes_before': r['bytes_before'], 'bytes_after': r['bytes_after'],
                 'names_swapped': r['names_swapped'], 'strings_encrypted': r['strings_encrypted'],
                 'globals_renamed': r['globals_renamed'], 'globals_kept': r['globals_kept'],
+                'fallback': r.get('fallback'), 'fallback_reason': r.get('fallback_reason'),
+                'digits': len(r.get('digits') or []),
                 'layers': [{'seed': m['seed'], 'hash_key': m['hash_key']} for m in r['layers']],
                 'gates': r['gates'],
-                'summary': '%s %d -> %d B; %d name(s) (%d global(s); kept: %s), %d string(s), %d layer(s); %s' % (
+                'summary': '%s %d -> %d B; %d name(s) (%d global(s); kept: %s), %d string(s), %d layer(s)%s; %s' % (
                     fname, r['bytes_before'], r['bytes_after'], r['names_swapped'], r['globals_renamed'],
                     ', '.join('%s %d' % kv for kv in sorted(r['globals_kept'].items())) or 'none',
-                    r['strings_encrypted'], len(r['layers']), '; '.join(r['gates'].values()))})
+                    r['strings_encrypted'], len(r['layers']),
+                    (' (fallback %s)' % r['fallback']) if r.get('fallback') else '',
+                    '; '.join(r['gates'].values()))})
             current, last = new, 'obfuscate'
         elif script is None or b'function main' not in script or (ep and ep['memhack']):
             why = (
