@@ -139,7 +139,7 @@ def read_w3r(b):
     return _res(regs, n, r, min_w3r(v), 8, 4, version_num=v)
 
 
-RX_BLOCKER = re.compile(r'\bAddCameraBlocker\s*\(\s*(\w+)\s*\)')
+RX_BLOCKER = re.compile(r'AddCameraBlocker(?<!\wAddCameraBlocker)\s*\(\s*(\w+)\s*\)')
 
 
 def min_w3c(v, new_ones=True, dof=None):
@@ -549,7 +549,8 @@ def _num(t):
     return float(s)
 
 
-RX_LITERAL_HEX = re.compile(r'"(?:[^"\\]|\\.)*"|//[^\n]*|\'[^\'\n]*\'|(?<![\w.$])(?:\$|0[xX])([0-9A-Fa-f]+)\b')
+RX_LITERAL_HEX = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|//[^\n]*|\'[^\'\n]*\'|\$(?<![\w.$]\$)([0-9A-Fa-f]+)\b|'
+                            r'0(?<![\w.$]0)[xX]([0-9A-Fa-f]+)\b')
 _ID_LETTERS = frozenset(b'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz')
 _last = [None, None]
 
@@ -561,9 +562,10 @@ def flat_literals(body_text):
         return _last[1]
 
     def swap(m):
-        if m.group(1) is None:
+        hex_text = m.group(1) or m.group(2)
+        if hex_text is None:
             return m.group(0)
-        v = int(m.group(1), 16)
+        v = int(hex_text, 16)
         b = (v & 0xFFFFFFFF).to_bytes(4, 'big')
         if v > 0xFFFFFF and all(c in _ID_LETTERS for c in b):
             return "'%s'" % b.decode('ascii')
@@ -721,15 +723,20 @@ def script_regions(body_text):
 RX_ANY_FUNCTION = re.compile(r'function\s+([A-Za-z_]\w*)\b\s*[\(t]')
 
 
+_LAST_MARKS = [None, ()]
+
+
 def _function_marks(body_text, chosen=None):
-    out = []
-    for m in RX_ANY_FUNCTION.finditer(body_text):
-        j = m.start() - 1
-        while j >= 0 and body_text[j] in ' \t':
-            j -= 1
-        if j >= 0 and body_text[j] not in ';\r\n':
-            continue
-        if chosen is None or m.group(1) in chosen:
+    if _LAST_MARKS[0] is not body_text:
+        out = []
+        for m in RX_ANY_FUNCTION.finditer(body_text):
+            j = m.start() - 1
+            while j >= 0 and body_text[j] in ' \t':
+                j -= 1
+            if j >= 0 and body_text[j] not in ';\r\n':
+                continue
             out.append((m.start(), m.group(1)))
-    return out
+        _LAST_MARKS[:] = [body_text, out]
+    defined = _LAST_MARKS[1]
+    return list(defined) if chosen is None else [x for x in defined if x[1] in chosen]
 
