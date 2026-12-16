@@ -101,9 +101,8 @@ def _stale(a, progress):
     crcs = got[0][1]
     out, checked, seen = [], 0, set()
     names = [n for n in _names(a) if n.lower() != ATTRIBUTES]
-    for k, n in enumerate(names):
-        if k % 200 == 0:
-            progress('Checking CRC %d/%d' % (k, len(names)))
+    todo = []
+    for n in names:
         r = a.find(n)
         if r is None:
             continue
@@ -118,7 +117,12 @@ def _stale(a, progress):
         stored = struct.unpack('<I', crcs[bi])[0]
         if stored == 0:
             continue
-        body = _read(a, n)
+        todo.append((n, bi, stored))
+    u = _unprotector()
+    bodies = (x[2] for x in u._le_many(a, [t[0] for t in todo])) if u is not None else (_read(a, t[0]) for t in todo)
+    for k, ((n, bi, stored), body) in enumerate(zip(todo, bodies)):
+        if k % 200 == 0:
+            progress('Checking CRC %d/%d' % (k, len(todo)))
         if body is None:
             continue
         checked += 1
