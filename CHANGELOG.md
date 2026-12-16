@@ -3,6 +3,23 @@
 What each version of DevoProtect brought, the newest first. The downloads are on the
 [Releases](https://github.com/devoltzz/devoprotect/releases) page.
 
+## 0.1.23 (2026-12-15)
+
+- The script obfuscator was rewritten in parts, and protected maps benefit from it. In JASS, only the helpers a script
+  needs are written, so the obfuscated script is smaller. A function called by name with `ExecuteFunc` from code that
+  runs before the decoder keeps its original name, so the call finds it. A bad or out-of-range option is rejected
+  instead of ignored.
+- In Lua, each distinct string is stored once in a single digit table and read as `R(i)`, the most used names get the
+  shortest ones, and the loader decodes in blocks, using much less memory on big scripts. Scripts with more than about
+  65,000 strings no longer overflow the game's 32-bit integer. When a map hits a Lua limit because of the hidden
+  strings, the obfuscator now wraps the map in an anonymous function or retries without hiding the strings instead of
+  stopping, and the report says when that happened.
+- A map read right after it was written could come back with the previous contents when both happened within one step
+  of the Windows clock. The reader now waits for the file to settle.
+- The Guides link left the page because the guides site was archived.
+
+I did not test these changes in the game.
+
 ## 0.1.22 (2026-12-13)
 
 - Big maps for Warcraft III 1.24 to 1.28 could lose texts after the script was obfuscated. Those versions keep only 8192
