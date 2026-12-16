@@ -1,6 +1,7 @@
 # Obfuscates a Lua map script: names renamed, strings encoded, loaded by small loader layers.
 import base64
 import hashlib
+import itertools
 import os
 import random
 import re
@@ -20,26 +21,34 @@ LOADER = (
     'local %(P)s="%(payload)s" '
     'local %(A)s="%(alphabet)s" '
     'local %(X)s={} for %(J)s=1,64 do %(X)s[string.byte(%(A)s,%(J)s)]=%(J)s-1 end '
-    'local %(D)s={} local %(M)s=0 local %(Q)s=1 '
-    'while %(Q)s<=#%(P)s do local %(a)s=%(X)s[string.byte(%(P)s,%(Q)s)]'
+    'local %(W)s={} local %(M)s=0 local %(Q)s=1 '
+    'while %(Q)s<=#%(P)s do '
+    'local %(L)s=%(Q)s+4095 if %(L)s>#%(P)s then %(L)s=#%(P)s end '
+    'local %(Z)s={} local %(m)s=0 '
+    'while %(Q)s<=%(L)s do '
+    'local %(a)s=%(X)s[string.byte(%(P)s,%(Q)s)]'
     ' local %(b)s=%(X)s[string.byte(%(P)s,%(Q)s+1)]'
     ' local %(c)s=%(X)s[string.byte(%(P)s,%(Q)s+2)]'
     ' local %(d)s=%(X)s[string.byte(%(P)s,%(Q)s+3)]'
-    ' %(Q)s=%(Q)s+4 %(M)s=%(M)s+1 %(D)s[%(M)s]=%(a)s*4+math.floor(%(b)s/16)'
-    ' if %(c)s~=nil then %(M)s=%(M)s+1 %(D)s[%(M)s]=(%(b)s%%16)*16+math.floor(%(c)s/4)'
-    ' if %(d)s~=nil then %(M)s=%(M)s+1 %(D)s[%(M)s]=(%(c)s%%4)*64+%(d)s end end end '
-    'local %(W)s={} '
-    'for %(E)s=1,%(M)s do %(W)s[%(E)s]=string.char((%(D)s[%(E)s]-%(K)s[((%(E)s-1)%%%(hash_key)d)+1])%%256) end '
+    ' %(Q)s=%(Q)s+4 '
+    'local %(u)s=%(a)s*4+math.floor(%(b)s/16) %(M)s=%(M)s+1 %(m)s=%(m)s+1 '
+    '%(Z)s[%(m)s]=string.char((%(u)s-%(K)s[((%(M)s-1)%%%(hash_key)d)+1])%%256) '
+    'if %(c)s~=nil then local %(v)s=(%(b)s%%16)*16+math.floor(%(c)s/4) %(M)s=%(M)s+1 %(m)s=%(m)s+1 '
+    '%(Z)s[%(m)s]=string.char((%(v)s-%(K)s[((%(M)s-1)%%%(hash_key)d)+1])%%256) '
+    'if %(d)s~=nil then local %(z)s=(%(c)s%%4)*64+%(d)s %(M)s=%(M)s+1 %(m)s=%(m)s+1 '
+    '%(Z)s[%(m)s]=string.char((%(z)s-%(K)s[((%(M)s-1)%%%(hash_key)d)+1])%%256) end end end '
+    '%(W)s[#%(W)s+1]=table.concat(%(Z)s) end '
     'local %(F)s=assert((loadstring or load)(table.concat(%(W)s),nil,nil,_ENV)) '
     'return %(F)s(...)')
 DECIPHERER = (
     'local %(R)s\n'
     'do\n'
-    'local %(C)s,%(H)s,%(Y)s,%(T)s={},string.char,string.byte,table.concat\n'
-    'function %(R)s(%(i)s,%(s)s)\n'
+    'local %(D)s,%(C)s,%(H)s,%(Y)s,%(T)s={%(tab)s},{},string.char,string.byte,table.concat\n'
+    'function %(R)s(%(i)s)\n'
     'local %(c)s=%(C)s[%(i)s]\n'
     'if %(c)s==nil then\n'
-    'local %(x)s,%(t)s,%(n)s=(%(i)s*%(a_num)d+%(b_num)d)%%32749,{},0\n'
+    'local %(s)s=%(D)s[%(i)s]\n'
+    'local %(x)s,%(t)s,%(n)s=(((%(i)s%%32749)*%(a_num)d+%(b_num)d)%%32749),{},0\n'
     'for %(k)s=1,#%(s)s,3 do\n'
     'local %(a)s,%(b)s,%(d)s=%(Y)s(%(s)s,%(k)s,%(k)s+2)\n'
     '%(n)s=%(n)s+1\n'
@@ -54,6 +63,12 @@ DECIPHERER = (
     'end\n'
     'end')
 DECIPHERER_NAMES = ('H', 'Y', 'T', 'i', 's', 'c', 'x', 't', 'n', 'k', 'a', 'b', 'd', 'q')
+
+
+def _decoder_text(name_list, digits=None):
+    n = dict(name_list)
+    n['tab'] = ','.join('"%s"' % d for d in digits) if digits else ''
+    return DECIPHERER % n
 RX_LAYER = re.compile(
     r'local (\w+)=\{\} local (\w+)=(\d+) '
     r'for (\w+)=1,(\d+) do \2=\(\2\*75\+74\)%65537 local (\w+)=\2%256 if \6==0 then \6=1 end \1\[\4\]=\6 end '
@@ -94,23 +109,23 @@ class Names(object):
         self.rng = rng
         self.stack = []
         self.done_list = 0
-        self.next_k = 0
+        self.level = 1
         self.in_use = set()
 
+    def _level_names(self, L):
+        if L == 1:
+            return ['l', 'I']
+        return [a + ''.join(b) for a in ('l', 'I') for b in itertools.product('lI1', repeat=L - 1)]
+
     def _batch(self):
-        batch = []
-        k0, k1 = self.next_k, self.next_k + 4096
-        self.next_k = k1
-        for k in range(k0, k1):
-            s = 'l' if k % 2 == 0 else 'I'
-            k //= 2
-            while k:
-                k, r = divmod(k, 3)
-                s += 'lI1'[r]
-            if s not in self.reserved and s not in self.in_use:
-                batch.append(s)
-        self.rng.shuffle(batch)
-        self.stack.extend(batch)
+        while True:
+            L = self.level
+            self.level = L + 1
+            batch = [s for s in self._level_names(L) if s not in self.reserved and s not in self.in_use]
+            if batch:
+                self.rng.shuffle(batch)
+                self.stack.extend(batch)
+                return batch
 
     def new(self):
         while True:
@@ -189,9 +204,9 @@ def wrap_layers(data_bytes, rng, log=print):
     encrypted_count = add_key(data_bytes, hash_key)
     body_text = LOADER % {
         'K': g.new(), 'S': g.new(), 'I': g.new(), 'B': g.new(), 'P': g.new(), 'A': g.new(),
-        'X': g.new(), 'J': g.new(), 'D': g.new(), 'M': g.new(), 'Q': g.new(),
-        'a': g.new(), 'b': g.new(), 'c': g.new(), 'd': g.new(),
-        'W': g.new(), 'E': g.new(), 'F': g.new(),
+        'X': g.new(), 'J': g.new(), 'W': g.new(), 'M': g.new(), 'Q': g.new(), 'L': g.new(),
+        'Z': g.new(), 'm': g.new(), 'a': g.new(), 'b': g.new(), 'c': g.new(), 'd': g.new(),
+        'u': g.new(), 'v': g.new(), 'z': g.new(), 'F': g.new(),
         'seed': seed, 'hash_key': n, 'payload': b64_encode(encrypted_count), 'alphabet': ALPHABET_B64}
     return body_text.encode('utf-8'), {'seed': seed, 'hash_key': n, 'bytes': len(data_bytes)}
 
@@ -206,13 +221,13 @@ def unwrap(body_text):
     return add_key(data_bytes, hash_key, -1), {'seed': seed, 'hash_key': n}
 
 
-_SAL = (75, 74)
+DEFAULT_SALT = (75, 74)
 STRING_MOD = 32749
 
 
-def digits(index_, field_value):
-    a, b = _SAL
-    x = (index_ * a + b) % STRING_MOD
+def digits(index_, field_value, salt=None):
+    a, b = salt or DEFAULT_SALT
+    x = (((index_ % STRING_MOD) * a) + b) % STRING_MOD
     out = []
     for ch in field_value.encode('utf-8', 'surrogateescape'):
         out.append('%03d' % ((ch + x % 256) % 256 + 100))
@@ -221,9 +236,9 @@ def digits(index_, field_value):
     return ''.join(out)
 
 
-def value_of(index_, digits_str):
-    a, b = _SAL
-    x = (index_ * a + b) % STRING_MOD
+def value_of(index_, digits_str, salt=None):
+    a, b = salt or DEFAULT_SALT
+    x = (((index_ % STRING_MOD) * a) + b) % STRING_MOD
     out = bytearray()
     for i in range(0, len(digits_str), 3):
         out.append((int(digits_str[i:i + 3]) - 100 - x % 256) % 256)
@@ -232,12 +247,156 @@ def value_of(index_, digits_str):
     return bytes(out).decode('utf-8', 'surrogateescape')
 
 
+def _frequencies(chunk, keep_names):
+    freq_locals, freq_globals = {}, {}
+    declared = set()
+    scopes = [{}]
+
+    def resolve(fname):
+        for e in reversed(scopes):
+            if fname in e:
+                return e[fname]
+        return None
+
+    def use_of(fname):
+        r = resolve(fname)
+        if r is True:
+            freq_locals[fname] = freq_locals.get(fname, 0) + 1
+        elif r is None:
+            freq_globals[fname] = freq_globals.get(fname, 0) + 1
+
+    def declare(fname):
+        if fname in keep_names:
+            scopes[-1][fname] = False
+        else:
+            scopes[-1][fname] = True
+            declared.add(fname)
+            freq_locals[fname] = freq_locals.get(fname, 0) + 1
+
+    def label_text(fname, declare_label):
+        if fname in keep_names:
+            return
+        if declare_label:
+            declared.add(fname)
+        freq_locals[fname] = freq_locals.get(fname, 0) + 1
+
+    def expr(e):
+        t = type(e)
+        if t is lua_ast.Name:
+            use_of(e.name)
+        elif t is lua_ast.Index:
+            expr(e.base)
+            expr(e.key)
+        elif t is lua_ast.Call:
+            expr(e.func)
+            for a in e.args:
+                expr(a)
+        elif t is lua_ast.Unary:
+            expr(e.operand)
+        elif t is lua_ast.Binary:
+            expr(e.left)
+            expr(e.right)
+        elif t is lua_ast.Paren:
+            expr(e.inner)
+        elif t is lua_ast.Table:
+            for k, v in e.fields:
+                if k is not None and type(k) is not str:
+                    expr(k)
+                expr(v)
+        elif t is lua_ast.FunctionExpr:
+            scopes.append({})
+            for p in e.params:
+                declare(p)
+            block_entry(e.body)
+            scopes.pop()
+
+    def block_entry(b):
+        for s in b:
+            t = type(s)
+            if t is lua_ast.LocalStmt:
+                for v in s.values:
+                    expr(v)
+                for n in s.names:
+                    declare(n)
+            elif t is lua_ast.AssignStmt:
+                for x in s.targets:
+                    expr(x)
+                for v in s.values:
+                    expr(v)
+            elif t is lua_ast.CallStmt:
+                expr(s.call)
+            elif t is lua_ast.ReturnStmt:
+                for v in s.values:
+                    expr(v)
+            elif t is lua_ast.FunctionStmt:
+                if s.is_local:
+                    declare(s.name)
+                else:
+                    use_of(re.split(r'[.:]', s.name, maxsplit=1)[0])
+                scopes.append({})
+                if ':' in s.name:
+                    scopes[-1]['self'] = False
+                for p in s.params:
+                    declare(p)
+                block_entry(s.body)
+                scopes.pop()
+            elif t is lua_ast.IfStmt:
+                for cond, block_body in s.branches:
+                    if cond is not None:
+                        expr(cond)
+                    scopes.append({})
+                    block_entry(block_body)
+                    scopes.pop()
+            elif t is lua_ast.WhileStmt:
+                expr(s.cond)
+                scopes.append({})
+                block_entry(s.body)
+                scopes.pop()
+            elif t is lua_ast.NumericForStmt:
+                expr(s.start)
+                expr(s.stop)
+                if s.step is not None:
+                    expr(s.step)
+                scopes.append({})
+                declare(s.var)
+                block_entry(s.body)
+                scopes.pop()
+            elif t is lua_ast.GenericForStmt:
+                for x in s.exprs:
+                    expr(x)
+                scopes.append({})
+                for n in s.names:
+                    declare(n)
+                block_entry(s.body)
+                scopes.pop()
+            elif t is lua_ast.RepeatStmt:
+                scopes.append({})
+                block_entry(s.body)
+                expr(s.cond)
+                scopes.pop()
+            elif t is lua_ast.DoStmt:
+                scopes.append({})
+                block_entry(s.body)
+                scopes.pop()
+            elif t is lua_ast.GotoStmt:
+                label_text(s.label, False)
+            elif t is lua_ast.LabelStmt:
+                label_text(s.name, True)
+
+    block_entry(chunk.body)
+    return freq_locals, freq_globals, declared
+
+
 def renomeia(chunk, g, keep_names, log=print):
     reverse = {}
     globals_block = set()
     local_vars = set()
     scopes = [{}]
     label_set = [{}]
+    freq_locals, freq_globals, declared = _frequencies(chunk, keep_names)
+    map_path = {}
+    for fname in sorted((n for n in declared if n not in keep_names), key=lambda n: (-freq_locals.get(n, 0), n)):
+        map_path[fname] = g.new()
 
     def resolve(fname):
         for e in reversed(scopes):
@@ -250,7 +409,9 @@ def renomeia(chunk, g, keep_names, log=print):
         if fname in keep_names:
             scopes[-1][fname] = fname
             return fname
-        new = g.new()
+        new = map_path.get(fname)
+        if new is None:
+            new = map_path[fname] = g.new()
         scopes[-1][fname] = new
         reverse[new] = fname
         return new
@@ -296,7 +457,9 @@ def renomeia(chunk, g, keep_names, log=print):
             if fname in keep_names:
                 label_set[-1][fname] = fname
             else:
-                new = g.new()
+                new = map_path.get(fname)
+                if new is None:
+                    new = map_path[fname] = g.new()
                 label_set[-1][fname] = new
                 reverse[new] = fname
                 local_vars.add(fname)
@@ -390,7 +553,7 @@ def renomeia(chunk, g, keep_names, log=print):
                 s.name = label_text(s.name)
 
     block_entry(chunk.body)
-    return reverse, globals_block, local_vars
+    return reverse, globals_block, local_vars, freq_globals
 
 
 def engine_api(ref=None):
@@ -752,23 +915,18 @@ def rename_globals(chunk, gmap, name_literals):
         decl(s)
 
 
-def encrypt_strings(chunk, r_name, log=print):
+def encrypt_strings(chunk, r_name, salt=None, log=print):
+    digits_by_index = []
+
     def index_(field_value):
         if field_value not in index_by_value:
             index_by_value[field_value] = len(index_by_value) + 1
+            digits_by_index.append(digits(index_by_value[field_value], field_value, salt))
         return index_by_value[field_value]
 
     def called(field_value):
         i = index_(field_value)
-        return lua_ast.Call(
-            lua_ast.Name(r_name),
-            [
-                lua_ast.Literal('number', str(i), i),
-                lua_ast.Literal('string', '"%s"' % digits(i, field_value), field_value),
-            ],
-            None,
-            0,
-        )
+        return lua_ast.Call(lua_ast.Name(r_name), [lua_ast.Literal('number', str(i), i)], None, 0)
 
     index_by_value = {}
 
@@ -855,10 +1013,10 @@ def encrypt_strings(chunk, r_name, log=print):
 
     for s in chunk.body:
         decl(s)
-    return index_by_value
+    return index_by_value, digits_by_index
 
 
-def _strip_decipherer(chunk, r_name, c_name):
+def _strip_decipherer(chunk, r_name, c_name, d_name):
     if len(chunk.body) < 2:
         raise ValueError('the chunk does not even have 2 declarations (the decryptor?)')
     first, second_one = chunk.body[0], chunk.body[1]
@@ -868,91 +1026,133 @@ def _strip_decipherer(chunk, r_name, c_name):
     if not (
         len(block_body) == 2
         and type(block_body[0]) is lua_ast.LocalStmt
-        and list(block_body[0].names[:1]) == [c_name]
+        and list(block_body[0].names[:2]) == [d_name, c_name]
+        and len(block_body[0].names) == 5
+        and len(block_body[0].values) == 5
         and type(block_body[1]) is lua_ast.FunctionStmt
         and not block_body[1].is_local
         and block_body[1].name == r_name
-        and len(block_body[1].params) == 2
+        and len(block_body[1].params) == 1
     ):
         raise ValueError('the 2nd declaration is not the decryptor (%r)' % (second_one,))
+    table = block_body[0].values[0]
+    if type(table) is not lua_ast.Table:
+        raise ValueError('the decoder digit table is not a table (%r)' % (table,))
+    digits = []
+    for hash_key, field_value in table.fields:
+        if (
+            hash_key is not None
+            or type(field_value) is not lua_ast.Literal
+            or field_value.kind != 'string'
+            or field_value.value is None
+        ):
+            raise ValueError('the digit table has a field not of the expected form (%r, %r)' % (hash_key, field_value))
+        digits.append(field_value.value)
+    if not digits:
+        raise ValueError('the decoder digit table is empty')
     del chunk.body[0:2]
+    return digits
 
 
-def _restore_decl(s, r_name):
+def _unwrap(chunk):
+    if len(chunk.body) != 1:
+        raise ValueError('the wrapped chunk does not have 1 declaration (%d)' % len(chunk.body))
+    s = chunk.body[0]
+    if type(s) is not lua_ast.ReturnStmt or len(s.values) != 1:
+        raise ValueError('the wrapped chunk does not end in the function return (%r)' % (s,))
+    e = s.values[0]
+    if type(e) is not lua_ast.Call or e.method is not None or len(e.args) != 1:
+        raise ValueError('the wrapped chunk return is not the function call (%r)' % (e,))
+    f, a = e.func, e.args[0]
+    while type(f) is lua_ast.Paren:
+        f = f.inner
+    if not (type(f) is lua_ast.FunctionExpr and not f.params and f.is_vararg
+            and type(a) is lua_ast.Literal and a.kind == 'vararg'):
+        raise ValueError('the wrapped chunk does not call (function(...) ... end)(...): %r %r' % (f, a))
+    chunk.body = list(f.body)
+
+
+def _restore_decl(s, r_name, digits, salt=None, in_use=None):
     t = type(s)
     if t is lua_ast.LocalStmt or t is lua_ast.AssignStmt or t is lua_ast.ReturnStmt:
-        s.values = [_restore_expr(v, r_name) for v in s.values]
+        s.values = [_restore_expr(v, r_name, digits, salt, in_use) for v in s.values]
         if t is lua_ast.AssignStmt:
-            s.targets = [_restore_expr(v, r_name) for v in s.targets]
+            s.targets = [_restore_expr(v, r_name, digits, salt, in_use) for v in s.targets]
     elif t is lua_ast.CallStmt:
-        s.call = _restore_expr(s.call, r_name)
+        s.call = _restore_expr(s.call, r_name, digits, salt, in_use)
     elif t is lua_ast.FunctionStmt:
         for x in s.body:
-            _restore_decl(x, r_name)
+            _restore_decl(x, r_name, digits, salt, in_use)
     elif t is lua_ast.IfStmt:
         for n, (cond, block_body) in enumerate(s.branches):
             if cond is not None:
-                s.branches[n] = (_restore_expr(cond, r_name), block_body)
+                s.branches[n] = (_restore_expr(cond, r_name, digits, salt, in_use), block_body)
             for x in block_body:
-                _restore_decl(x, r_name)
+                _restore_decl(x, r_name, digits, salt, in_use)
     elif t is lua_ast.WhileStmt:
-        s.cond = _restore_expr(s.cond, r_name)
+        s.cond = _restore_expr(s.cond, r_name, digits, salt, in_use)
         for x in s.body:
-            _restore_decl(x, r_name)
+            _restore_decl(x, r_name, digits, salt, in_use)
     elif t is lua_ast.NumericForStmt:
-        s.start, s.stop = _restore_expr(s.start, r_name), _restore_expr(s.stop, r_name)
+        s.start, s.stop = (_restore_expr(s.start, r_name, digits, salt, in_use),
+                           _restore_expr(s.stop, r_name, digits, salt, in_use))
         if s.step is not None:
-            s.step = _restore_expr(s.step, r_name)
+            s.step = _restore_expr(s.step, r_name, digits, salt, in_use)
         for x in s.body:
-            _restore_decl(x, r_name)
+            _restore_decl(x, r_name, digits, salt, in_use)
     elif t is lua_ast.GenericForStmt:
-        s.exprs = [_restore_expr(x, r_name) for x in s.exprs]
+        s.exprs = [_restore_expr(x, r_name, digits, salt, in_use) for x in s.exprs]
         for x in s.body:
-            _restore_decl(x, r_name)
+            _restore_decl(x, r_name, digits, salt, in_use)
     elif t is lua_ast.RepeatStmt:
         for x in s.body:
-            _restore_decl(x, r_name)
-        s.cond = _restore_expr(s.cond, r_name)
+            _restore_decl(x, r_name, digits, salt, in_use)
+        s.cond = _restore_expr(s.cond, r_name, digits, salt, in_use)
     elif t is lua_ast.DoStmt:
         for x in s.body:
-            _restore_decl(x, r_name)
+            _restore_decl(x, r_name, digits, salt, in_use)
 
 
-def _restore_expr(e, r_name):
+def _restore_expr(e, r_name, digits, salt=None, in_use=None):
     t = type(e)
     if t is lua_ast.Call:
-        if type(e.func) is lua_ast.Name and e.func.name == r_name and len(e.args) == 2 \
-                and type(e.args[0]) is lua_ast.Literal and e.args[0].kind == 'number' \
-                and type(e.args[1]) is lua_ast.Literal and e.args[1].kind == 'string':
-            return lua_ast.Literal('string', None, value_of(int(e.args[0].value), e.args[1].value))
-        e.func = _restore_expr(e.func, r_name)
-        e.args = [_restore_expr(a, r_name) for a in e.args]
+        if type(e.func) is lua_ast.Name and e.func.name == r_name:
+            if len(e.args) != 1 or type(e.args[0]) is not lua_ast.Literal or e.args[0].kind != 'number':
+                raise ValueError('decoder call not of the form R(i): %r' % (e,))
+            i = int(e.args[0].value)
+            if not 1 <= i <= len(digits):
+                raise ValueError('decoder index outside the table: %d (%d digits)' % (i, len(digits)))
+            if in_use is not None:
+                in_use.add(i)
+            return lua_ast.Literal('string', None, value_of(i, digits[i - 1], salt))
+        e.func = _restore_expr(e.func, r_name, digits, salt, in_use)
+        e.args = [_restore_expr(a, r_name, digits, salt, in_use) for a in e.args]
         return e
     if t is lua_ast.Index:
-        e.base = _restore_expr(e.base, r_name)
-        e.key = _restore_expr(e.key, r_name)
+        e.base = _restore_expr(e.base, r_name, digits, salt, in_use)
+        e.key = _restore_expr(e.key, r_name, digits, salt, in_use)
         return e
     if t is lua_ast.Unary:
-        e.operand = _restore_expr(e.operand, r_name)
+        e.operand = _restore_expr(e.operand, r_name, digits, salt, in_use)
         return e
     if t is lua_ast.Binary:
-        e.left = _restore_expr(e.left, r_name)
-        e.right = _restore_expr(e.right, r_name)
+        e.left = _restore_expr(e.left, r_name, digits, salt, in_use)
+        e.right = _restore_expr(e.right, r_name, digits, salt, in_use)
         return e
     if t is lua_ast.Paren:
-        e.inner = _restore_expr(e.inner, r_name)
+        e.inner = _restore_expr(e.inner, r_name, digits, salt, in_use)
         return e
     if t is lua_ast.Table:
         field_list = []
         for k, v in e.fields:
             if k is not None and type(k) is not str:
-                k = _restore_expr(k, r_name)
-            field_list.append((k, _restore_expr(v, r_name)))
+                k = _restore_expr(k, r_name, digits, salt, in_use)
+            field_list.append((k, _restore_expr(v, r_name, digits, salt, in_use)))
         e.fields[:] = field_list
         return e
     if t is lua_ast.FunctionExpr:
         for x in e.body:
-            _restore_decl(x, r_name)
+            _restore_decl(x, r_name, digits, salt, in_use)
         return e
     return e
 
@@ -1301,9 +1501,8 @@ def compile_lua53(data_bytes):
     return False, r.decode('utf-8', 'replace') if isinstance(r, bytes) else str(r)
 
 
-@lua_ast.recursion_room
-def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_strings=False, marker=None,
-              log=print, no_globals=False, ref=None):
+def _obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_strings=False, marker=None,
+               log=print, no_globals=False, ref=None, wraps=False):
     keep_names = set(keep_names) | {'_ENV'}
     try:
         layers = int(layers)
@@ -1322,18 +1521,19 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
         raise SystemExit('ABORT: the original does not parse (line %d): %s' % (e.line, e.message))
     rng = random.Random(seed if seed is not None else
                         int(hashlib.sha256(source.encode('utf-8', 'surrogateescape')).hexdigest()[:16], 16))
-    global _SAL
-    _SAL = (rng.randrange(2, STRING_MOD), rng.randrange(1, STRING_MOD))
+    salt = (rng.randrange(2, STRING_MOD), rng.randrange(1, STRING_MOD))
     reserved = set(_RX_ID.findall(source)) | set(lua_ast.KEYWORDS) | {'self', '_ENV'} | set(keep_names)
     g = Names(reserved, rng)
+    r_name = None if no_strings else g.new()
     details = {'ok': False, 'bytes_before': len(source.encode('utf-8', 'surrogateescape')), 'gates': {},
-               'string_key': {'a': _SAL[0], 'b': _SAL[1]}}
+               'string_key': {'a': salt[0], 'b': salt[1]}}
 
     if no_names:
         reverse, globals_block, local_vars = {}, set(), set()
+        freq_globals = {}
         details['names_swapped'] = 0
     else:
-        reverse, globals_block, local_vars = renomeia(chunk, g, keep_names, log=log)
+        reverse, globals_block, local_vars, freq_globals = renomeia(chunk, g, keep_names, log=log)
         details['names_swapped'] = len(reverse)
 
     gmap, plain_name = {}, None
@@ -1344,7 +1544,7 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
             raise SystemExit('ABORTS: no common.j and blizzard.j in %s (the engine names, which the map globals '
                              'cannot take): --ref=<folder> or --no-globals' % (ref or DEFAULT_REF))
         plain_name = plan_globals(chunk, set(reverse), keep_names, api, log=log)
-        for n in plain_name['candidates']:
+        for n in sorted(plain_name['candidates'], key=lambda n: (-freq_globals.get(n, 0), n)):
             gmap[n] = g.new()
         rename_globals(chunk, gmap, plain_name['name_literals'])
         for n, new in gmap.items():
@@ -1356,26 +1556,38 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
         details['names_swapped'] = len(reverse)
     inverse_g = dict((new, n) for n, new in gmap.items())
 
+    has_dec = False
+    digits_by_index = []
+    c_name = d_name = None
+    dec_names = {}
     if no_strings:
         idx_by_value = {}
-        details['strings_encrypted'] = 0
     else:
-        r_name, c_name = g.new(), g.new()
-        idx_by_value = encrypt_strings(chunk, r_name, log=log)
-        dec_names = dict((k, g.new()) for k in DECIPHERER_NAMES)
-        dec_names.update(R=r_name, C=c_name, a_num=_SAL[0], b_num=_SAL[1])
-        dec = DECIPHERER % dec_names
-        chunk.body[0:0] = lua_ast.parse(dec).body
-        details['strings_encrypted'] = len(idx_by_value)
-
-    body_text = lua_ast.canonical(chunk)
-    details['bytes_minified'] = len(body_text.encode('utf-8', 'surrogateescape'))
+        idx_by_value, digits_by_index = encrypt_strings(chunk, r_name, salt=salt, log=log)
+        if idx_by_value:
+            c_name, d_name = g.new(), g.new()
+            dec_names = dict((k, g.new()) for k in DECIPHERER_NAMES)
+            dec_names.update(R=r_name, C=c_name, D=d_name, a_num=salt[0], b_num=salt[1])
+            chunk.body[0:0] = lua_ast.parse(_decoder_text(dec_names, digits_by_index)).body
+            has_dec = True
+    details['strings_encrypted'] = len(idx_by_value)
+    details['digits'] = digits_by_index
 
     leftovers = [(n, where) for n, where in _declared_names(chunk) if n in local_vars and n not in keep_names]
     details['gates']['G3 names'] = 'ok (%d swapped, 0 forgotten declarations)' % (len(reverse) - len(gmap)) \
         if not leftovers else 'FAILED: %s' % leftovers[:5]
     if leftovers:
         raise SystemExit('ABORT (G3): local declarations without the new name: %s' % leftovers[:5])
+
+    if wraps:
+        outside = list(chunk.body[:2]) if has_dec else []
+        block_body = list(chunk.body[2:] if has_dec else chunk.body)
+        chunk.body[:] = outside + [lua_ast.ReturnStmt([lua_ast.Call(
+            lua_ast.FunctionExpr([], True, block_body, 0), [lua_ast.Literal('vararg', '...', None, 0)], None, 0)], 0)]
+
+    body_text = lua_ast.canonical(chunk)
+    details['bytes_minified'] = len(body_text.encode('utf-8', 'surrogateescape'))
+
     del chunk, plain_name
 
     data_bytes = body_text.encode('utf-8', 'surrogateescape')
@@ -1395,7 +1607,7 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
         tree, link_out = _link(body_text)
     except lua_ast.LuaSyntaxError as e:
         raise SystemExit('ABORT (G1): the inner chunk does not parse (line %d): %s%s' % (
-            e.line, e.message, '' if no_strings else
+            e.line, e.message, '' if not has_dec else
             ' (the decryptor takes 1 local of the main chunk and each string becomes a call)'))
     if gmap:
         leftover_g = sorted(
@@ -1421,7 +1633,7 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
         compiled_o, error_o = compile_lua53(source.encode('utf-8', 'surrogateescape'))
         if compiled_o:
             raise SystemExit('ABORT (G1): the inner chunk does not compile in Lua 5.3 and the original does (%s)%s' % (
-                err, '' if no_strings else ' (each encrypted string needs 2 more registers)'))
+                err, '' if not has_dec else ' (each encrypted string needs 2 more registers)'))
         details['gates']['G1 compiles'] = 'the original does not compile in Lua 5.3 either (%s)' % error_o
 
     inner_part = output[len(prefix):]
@@ -1432,12 +1644,18 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
         raise SystemExit('ABORT (G2): the peeled layers do not return the inner chunk (%d/%d bytes)'
                          % (len(inner_part), len(body_text)))
     k_dec = n_dec = 0
-    if not no_strings:
-        _, link_dec = _link(dec)
+    if has_dec:
+        _, link_dec = _link(_decoder_text(dec_names, None))
         k_dec, n_dec = len(link_dec.links), link_dec.n_decl
-        _strip_decipherer(tree, r_name, c_name)
+        decoder_digits = _strip_decipherer(tree, r_name, c_name, d_name)
+        in_use = set()
         for s in tree.body:
-            _restore_decl(s, r_name)
+            _restore_decl(s, r_name, decoder_digits, salt, in_use)
+        if in_use != set(range(1, len(decoder_digits) + 1)):
+            raise SystemExit('ABORT (G2): the decoder digit table is not the one of the used indices (%d of %d)'
+                             % (len(in_use), len(decoder_digits)))
+    if wraps:
+        _unwrap(tree)
     if not no_names:
         _restore_names(tree, reverse)
     _normalize(tree)
@@ -1454,8 +1672,10 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
     diff = _links_diff(link_source, link_out, k_dec, n_dec, inverse_g)
     if diff:
         raise SystemExit('ABORT (G2): a name came to bind to another declaration (%s)' % diff)
-    details['gates']['G2 round trip'] = ('ok (layers peeled, strings put back, names reverted; canonical equal; '
-                                         '%d names bound to the same declarations)' % len(link_source.links))
+    details['gates']['G2 round trip'] = ('ok (layers peeled, %s, names reverted; canonical equal; '
+                                         '%d names bound to the same declarations)' % (
+                                      ('strings restored%s' % (', anonymous function' if wraps else '')) if has_dec
+                                      else 'sem strings', len(link_source.links)))
 
     details['reverse'] = reverse
     details['inverse_globals'] = inverse_g
@@ -1473,3 +1693,50 @@ def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_str
         )
     )
     return details
+
+
+_STRING_LIMITS = ('too many local variables', 'too many upvalues', 'too many registers', 'needs too many registers',
+                  'too many constants', 'too many C levels')
+
+
+def _limit_error(msg):
+    return any(x in msg for x in _STRING_LIMITS)
+
+
+@lua_ast.recursion_room
+def obfuscate(source, seed=None, keep_names=(), layers=2, no_names=False, no_strings=False, marker=None,
+              log=print, no_globals=False, ref=None):
+    try:
+        return _obfuscate(source, seed=seed, keep_names=keep_names, layers=layers, no_names=no_names,
+                          no_strings=no_strings, marker=marker, log=log, no_globals=no_globals, ref=ref)
+    except SystemExit as e:
+        msg = str(e)
+        if no_strings or not msg.startswith('ABORT (G1): the inner chunk') or not _limit_error(msg):
+            raise
+        log(
+            'LUA_OBFUSCATE warning: the inner chunk hit a Lua limit because of the encrypted strings (%s); trying the '
+            'map inside an anonymous function (R becomes an upvalue, without using one of the 200 locals)'
+            % (msg[:200],)
+        )
+        try:
+            details = _obfuscate(source, seed=seed, keep_names=keep_names, layers=layers, no_names=no_names,
+                                 no_strings=False, marker=marker, log=log, no_globals=no_globals, ref=ref,
+                                 wraps=True)
+            details['fallback'] = 'wraps'
+            details['fallback_reason'] = msg[:400]
+            log('LUA_OBFUSCATE fallback anonymous function: %s' % ('; '.join(details['gates'].values()),))
+            return details
+        except SystemExit as e2:
+            msg2 = str(e2)
+            if not (msg2.startswith('ABORT (G1): the inner chunk') and _limit_error(msg2)):
+                raise
+            log(
+                'LUA_OBFUSCATE warning: the wrapper also hit the limit (%s); redoing with --no-strings (the minified code and the '
+                'names stay)' % (msg2[:200],)
+            )
+        details = _obfuscate(source, seed=seed, keep_names=keep_names, layers=layers, no_names=no_names,
+                             no_strings=True, marker=marker, log=log, no_globals=no_globals, ref=ref)
+        details['fallback'] = 'no-strings'
+        details['fallback_reason'] = msg[:400]
+        log('LUA_OBFUSCATE fallback no-strings: %s' % ('; '.join(details['gates'].values()),))
+        return details
