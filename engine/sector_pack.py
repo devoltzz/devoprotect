@@ -26,7 +26,8 @@ MPQ_FILE_SECTOR_CRC = 0x04000000
 MPQ_FILE_EXISTS = 0x80000000
 HDR = '<4sIIHHIIII'
 SLICE = 128
-CODIFICADORES = ('auto', 'zopfli', 'libdeflate', 'zlib9', 'zlib6')
+CODIFICADORES = ('auto', 'fast', 'quick', 'zopfli', 'zopfli3', 'libdeflate', 'zlib9', 'zlib6')
+ZOPFLI_ITERATIONS = {'zopfli': 15, 'zopfli3': 3}
 
 
 import mpqlib as _ML
@@ -57,30 +58,36 @@ _NATIVE_SOUND = [None]
 
 
 def _native_codec(code_part):
-    if code_part not in ('zopfli', 'zlib9') or _libdeflate is not None:
-        return None
-    if _zopfli is not None and 'zlib-ng' in zlib.ZLIB_RUNTIME_VERSION:
-        return None
+    if code_part != 'quick':
+        if code_part not in ('zopfli', 'zopfli3', 'zlib9') or _libdeflate is not None:
+            return None
+        if _zopfli is not None and 'zlib-ng' in zlib.ZLIB_RUNTIME_VERSION:
+            return None
     if _NATIVE_SOUND[0] is None or sys.platform == 'emscripten':
         try:
             import sector512_native
             _NATIVE_SOUND[0] = sector512_native.load_data() or False
         except Exception:
             _NATIVE_SOUND[0] = False
-    return _NATIVE_SOUND[0] or None
+    return _NATIVE_SOUND[0] if _NATIVE_SOUND[0] and code_part in _NATIVE_SOUND[0].modes else None
 
 
 def resolve_encoder(code_part):
     if code_part not in CODIFICADORES:
         raise SystemExit('--codificador=%s: use one of %s' % (code_part, ', '.join(CODIFICADORES)))
-    if code_part == 'auto':
-        code_part = 'zopfli' if (_zopfli or _native_codec('zopfli')) else 'libdeflate' if _libdeflate else 'zlib9'
-        if code_part != 'zopfli':
+    if code_part == 'fast' and _native_codec('quick'):
+        return 'quick'
+    if code_part == 'quick' and not _native_codec(code_part):
+        raise SystemExit('--codificador=quick without the native library (it ships next to the program)')
+    if code_part in ('auto', 'fast'):
+        best = 'zopfli3' if code_part == 'fast' else 'zopfli'
+        code_part = best if (_zopfli or _native_codec(best)) else 'libdeflate' if _libdeflate else 'zlib9'
+        if code_part != best:
             print(
                 'NOTE: zopfli is not installed (pip install zopfli deflate): using %s, the map comes out bigger'
                 % code_part
             )
-    if code_part == 'zopfli' and not (_zopfli or _native_codec('zopfli')):
+    if code_part in ZOPFLI_ITERATIONS and not (_zopfli or _native_codec(code_part)):
         raise SystemExit('--codificador=zopfli without the zopfli package (pip install zopfli)')
     if code_part == 'libdeflate' and not _libdeflate:
         raise SystemExit('--codificador=libdeflate without the deflate package (pip install deflate)')
@@ -96,12 +103,14 @@ def signature(code_part, margem):
             return '?'
     if _native_codec(code_part):
         import sector512_native
+        if code_part == 'quick':
+            return '|'.join(['setor512/2', code_part, sector512_native.QUICK_VERSION])
         return '|'.join(['setor512/2', code_part, 'native', sector512_native.VERSION] +
-                        (['margem=%d' % margem] if code_part == 'zopfli' else []))
+                        (['margem=%d' % margem] if code_part in ZOPFLI_ITERATIONS else []))
     pieces = ['setor512/2', code_part, 'zlib=%s' % zlib.ZLIB_RUNTIME_VERSION]
-    if code_part in ('zopfli', 'libdeflate'):
+    if code_part in ZOPFLI_ITERATIONS or code_part == 'libdeflate':
         pieces.append('deflate=%s' % version_num('deflate'))
-    if code_part == 'zopfli':
+    if code_part in ZOPFLI_ITERATIONS:
         pieces += ['zopfli=%s' % version_num('zopfli'), 'margem=%d' % margem]
     return '|'.join(pieces)
 
@@ -117,12 +126,12 @@ def encode_sector(s, code_part, margem=8):
         z = zlib.compress(s, 6)
     else:
         z = zlib.compress(s, 9)
-        if code_part in ('zopfli', 'libdeflate') and _libdeflate:
+        if (code_part in ZOPFLI_ITERATIONS or code_part == 'libdeflate') and _libdeflate:
             z2 = _libdeflate.zlib_compress(s, 12)
             if len(z2) < len(z):
                 z = z2
-        if code_part == 'zopfli' and (margem < 0 or 1 + len(z) < L + margem):
-            z3 = _zopfli.compress(s, numiterations=15, blocksplitting=False)
+        if code_part in ZOPFLI_ITERATIONS and (margem < 0 or 1 + len(z) < L + margem):
+            z3 = _zopfli.compress(s, numiterations=ZOPFLI_ITERATIONS[code_part], blocksplitting=False)
             if len(z3) < len(z):
                 z = z3
     return b'\x02' + z if 1 + len(z) < L else s
