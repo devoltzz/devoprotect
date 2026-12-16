@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -15,6 +16,8 @@ SCRIPT_SHA256 = 'e3501f0debf1aa3e6bef3ef5e371313213502ad8c88a11de91dd93eca1bb653
 SCRIPT_LEN = 40
 SCRIPT_RX = re.compile(rb'--|//|["\']|\[')
 SCRIPT_NL_RX = re.compile(rb'[\r\n]')
+_LINE = rb'(?:\xef\xbb\xbf)?[ \t]*(?://|--)([^\r\n]{%d,})' % SCRIPT_LEN
+SCRIPT_LINE_RX, SCRIPT_FIRST_RX = re.compile(rb'[\r\n]' + _LINE), re.compile(_LINE)
 HEADER_SIZE = 0x54505644
 HEADER_SECTOR = 0xD4
 HEADER_HASH = 0xE
@@ -68,8 +71,16 @@ def _comment_signature(data, start, end):
     return not prefix.strip(b' \t')
 
 
+def _mark_line(data):
+    for m in itertools.chain(filter(None, (SCRIPT_FIRST_RX.match(data),)), SCRIPT_LINE_RX.finditer(data)):
+        body = m.group(1).strip(b' \t')
+        if len(body) == SCRIPT_LEN and hashlib.sha256(body).hexdigest() == SCRIPT_SHA256:
+            return True
+    return False
+
+
 def script_marked(data):
-    if not data:
+    if not data or not _mark_line(data):
         return False
     i, n = 0, len(data)
     while i < n:
