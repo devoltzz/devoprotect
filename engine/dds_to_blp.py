@@ -2,7 +2,6 @@
 import io
 import os
 import re
-import tempfile
 import zlib
 
 
@@ -29,14 +28,7 @@ def _blp_bytes(dds_data, cap_kb=256):
     im.load()
     if im.mode not in ('RGB', 'RGBA'):
         im = im.convert('RGBA')
-    with tempfile.NamedTemporaryFile(suffix='.blp', delete=False) as f:
-        tmp = f.name
-    try:
-        blpwrite.save_blp_fit(im, tmp, cap_kb * 1024)
-        with open(tmp, 'rb') as f:
-            return f.read(), im.size
-    finally:
-        os.unlink(tmp)
+    return blpwrite.blp_fit_bytes(im, cap_kb * 1024)[1], im.size
 
 
 TYPES = ('dds', 'tga', 'png')
