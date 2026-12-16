@@ -258,6 +258,50 @@ def _stmt_ops(s):
     return 0
 
 
+def native_names(script, libraries, files, expressions, budget, seconds, early, total):
+    try:
+        import jass_native
+    except ImportError:
+        return None
+    run_native = jass_native.load_file_names()
+    texts = _native_texts(script, libraries) if run_native else None
+    if texts is None:
+        return None
+    files = ''.join('%s\t%s\n' % (n, ','.join(map(str, places))) for n, places in files.items())
+    try:
+        asked = [e.encode('latin-1') for e in expressions]
+    except UnicodeEncodeError:
+        return None
+    r = run_native('\n'.join(_kept_handles()).encode('latin-1'), files.encode('latin-1'), asked, texts, budget, seconds,
+                   early, max(0.0, total), _frames_left())
+    if r is not None:
+        _handle_natives(r['handles'])
+    return r
+
+
+def _native_texts(script, libraries):
+    texts = []
+    for t in [x for x in libraries if x] + [script]:
+        t = _script_bytes(t)
+        enc = jass_ast._native_bytes(t[3:] if t[:3] == '\xef\xbb\xbf' else t)
+        if enc is None or not enc[1]:
+            return None
+        texts.append(enc[0])
+    return texts
+
+
+def _frames_left():
+    frames, f = 0, sys._getframe(1)
+    while f is not None:
+        frames, f = frames + 1, f.f_back
+    return max(sys.getrecursionlimit(), 20000) - frames
+
+
+def _kept_handles():
+    return [n for n, f in NATIVES.items() if n not in ('HaveSavedHandle', 'RemoveSavedHandle') and
+            f in (_save_h, _load_h)]
+
+
 _LIB_TREES = {}
 
 
