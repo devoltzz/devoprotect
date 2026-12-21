@@ -36,7 +36,9 @@ def _native_decrypt():
 def decrypt_bytes(data, key):
     native_lib = _NATIVE_DECRYPT[0] if _NATIVE_DECRYPT[0] is not None else _native_decrypt()
     if native_lib and len(data) >= 16 and 0 <= key <= 0xFFFFFFFF:
-        return native_lib(data, key)
+        r = native_lib(data, key)
+        if r is not None:
+            return r
     n = len(data) // 4
     src = array('I')
     src.frombytes(bytes(data[:n * 4]))
@@ -69,7 +71,9 @@ def _native_cipher():
 def encrypt_bytes(data, key):
     native_lib = _CIPHER[0] if _CIPHER[0] is not None else _native_cipher()
     if native_lib and len(data) >= 16 and 0 <= key <= 0xFFFFFFFF:
-        return native_lib(data, key)
+        r = native_lib(data, key)
+        if r is not None:
+            return r
     n = len(data) // 4
     src = array('I')
     src.frombytes(bytes(data[:n * 4]))
