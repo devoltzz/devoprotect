@@ -25,6 +25,7 @@ SCRIPTS = (('war3map.j', 'jass'), ('scripts\\war3map.j', 'jass'), ('war3map.lua'
 RX_TEXT = re.compile(r'\.(txt|slk|fdf|ai|toc|j|lua|json|wai|w3mod)$', re.I)
 RX_NO_CASE = re.compile(r'\.(txt|slk)$', re.I)
 RX_TOKEN = re.compile(rb'(?<![0-9A-Za-z])[0-9A-Za-z]{4}(?![0-9A-Za-z])')
+RX_LUA_IDENT = re.compile(rb'(?<![0-9A-Za-z_])[A-Za-z_][0-9A-Za-z_]{3}(?![0-9A-Za-z_])')
 ID_IN_NAME = rb'(?:[0-9A-Za-z][0-9A-F]{6}(?=_\d)|[0-9A-Za-z]{4})'
 RX_GG = re.compile(rb'\bgg_(?:unit|item|dest)_(?P<id>' + ID_IN_NAME + rb')_\d+\b')
 RX_GG_JASS = re.compile(rb'(?P<str>"(?:[^"\\]|\\.)*")|(?P<comment>//[^\r\n]*)|(?P<raw>\'(?:[^\'\\]|\\.)*\')'
@@ -172,6 +173,19 @@ def rewrite_lua(t, ids):
 
 def rewrite_code(t, ids, lang):
     return rewrite_lua(t, ids) if lang == 'lua' else rewrite_jass(t, ids)
+
+
+def lua_identifier_ids(t, lang):
+    if lang != 'lua':
+        return set()
+
+    def clean(m):
+        if (m.group('str') is not None or m.group('comment') is not None or m.group('fourcc') is not None
+                or m.group('gg') is not None or m.group('num') is not None):
+            return b' ' * (m.end() - m.start())
+        return m.group(0)
+    limpo = RX_LUA.sub(clean, t)
+    return set(m.group(0) for m in RX_LUA_IDENT.finditer(limpo))
 
 
 def texts_with_id(t, lang):
@@ -1573,6 +1587,9 @@ def where_is(m, candidates):
         for x in texts_with_id(j, lang):
             if x in cand_low:
                 avoid[x].append('text in %s' % fname)
+        for x in lua_identifier_ids(j, lang):
+            if x in cand_low:
+                avoid[x].append('identifier in %s' % fname)
         for x in arithmetic_rawcodes(j, lang):
             if x in cand_low:
                 avoid[x].append('rawcode in arithmetic/ordering in %s' % fname)
