@@ -139,8 +139,7 @@ def read_result(r, bi, data_bytes):
     if code_part == 32:
         raise ValueError('block %d: sector %d has %d B, more than the file sector (%d)' % (bi, a, b, c))
     if code_part == 33:
-        raise ValueError('block %d: the sector table starts at %d, more than 0x400 past its size (%d)'
-                         % (bi, a, b))
+        return UNDECIDED
     if code_part == 34:
         raise ValueError('block %d: sector %d goes past the end of the file' % (bi, a))
     if code_part == 35:
