@@ -220,8 +220,9 @@ def _native_keys():
 
 def _detect_all(enc0, enc1, d0, accept1):
     native = _NATIVE_KEYS[0] if _NATIVE_KEYS[0] is not None else _native_keys()
-    if native:
-        for saved, v in native(enc0, enc1, d0):
+    pairs = native(enc0, enc1, d0) if native else None
+    if pairs is not None:
+        for saved, v in pairs:
             if accept1(v):
                 yield saved
         return
@@ -834,6 +835,10 @@ class Archive:
             tb = _crypt(tb, (key - 1) & 0xFFFFFFFF)
         offs = struct.unpack_from('<%dI' % (nsec + 1), tb, 0)
         invalid = table_like_stormlib(offs, nsec, sec, ntab * 4)
+        game = False
+        if invalid and hash_key is None and offs[0] > ntab * 4 + 0x400 and \
+                table_like_stormlib(offs, nsec, sec, offs[0] & 0xFFFFFFFC) is None:
+            invalid, game = None, 'block %d: %s' % (bi, invalid)
         if invalid:
             raise ValueError('block %d: %s' % (bi, invalid))
         out = bytearray()
@@ -849,8 +854,19 @@ class Archive:
             if n >= expected:
                 out += chunk[:expected]
             elif n == 0:
+                if game:
+                    raise ValueError(game)
                 out += bytes(expected)
             else:
+                if game:
+                    try:
+                        data_bytes = decompress_by_flag(chunk, expected, fl)
+                    except Exception:
+                        raise ValueError(game) from None
+                    if len(data_bytes) != expected:
+                        raise ValueError(game) from None
+                    out += data_bytes
+                    continue
                 data_bytes = decompress_by_flag(chunk, expected, fl)
                 if len(data_bytes) < expected:
                     data_bytes += bytes(expected - len(data_bytes))
