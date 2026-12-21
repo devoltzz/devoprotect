@@ -3,24 +3,33 @@ export function mpqNative(wasmBytes) {
   const mod = new WebAssembly.Module(wasmBytes);
   const exp = new WebAssembly.Instance(mod, {}).exports;
   const exports = exp;
-  const { memory, mpq_buffer: buffer, mpq_decrypt, mpq_key_candidates, mpq_huffman, mpq_adpcm, mpq_explode } = exp;
+  const { memory, mpq_buffer: grow, mpq_decrypt, mpq_key_candidates, mpq_huffman, mpq_adpcm, mpq_explode } = exp;
+  const buffer = (n) => {
+    if (!(n >= 0 && n < 0xF0000000)) return -1;
+    const ptr = grow(n);
+    return ptr + n <= memory.buffer.byteLength ? ptr : -1;
+  };
   const copyIn = (data, extra) => {
     const ptr = buffer(data.length + extra);
+    if (ptr < 0) return -1;
     new Uint8Array(memory.buffer, ptr, data.length).set(data);
     return ptr;
   };
   const decrypt = (data, key) => {
     const ptr = copyIn(data, 0);
+    if (ptr < 0) return undefined;
     mpq_decrypt(ptr, data.length, key);
     return new Uint8Array(memory.buffer, ptr, data.length).slice();
   };
   const encrypt = (data, key) => {
     const ptr = copyIn(data, 0);
+    if (ptr < 0) return undefined;
     exp.mpq_encrypt(ptr, data.length, key);
     return new Uint8Array(memory.buffer, ptr, data.length).slice();
   };
   const keys = (enc0, enc1, d0) => {
     const ptr = buffer(2048);
+    if (ptr < 0) return undefined;
     const n = mpq_key_candidates(enc0, enc1, d0, ptr);
     return new Uint32Array(memory.buffer, ptr, 2 * n).slice();
   };
@@ -28,15 +37,18 @@ export function mpqNative(wasmBytes) {
   const huffman = (data, cap) => {
     cap = Math.min(cap, 8 * data.length + 16);
     const ptr = copyIn(data, cap);
+    if (ptr < 0) return undefined;
     return output(ptr, data.length, mpq_huffman(ptr, data.length, ptr + data.length, cap));
   };
   const adpcm = (data, channels, cap) => {
     cap = Math.min(cap, 2 * data.length + 4);
     const ptr = copyIn(data, cap);
+    if (ptr < 0) return undefined;
     return output(ptr, data.length, mpq_adpcm(ptr, data.length, channels, ptr + data.length, cap));
   };
   const explode = (data, expected) => {
     const ptr = copyIn(data, expected);
+    if (ptr < 0) return undefined;
     return output(ptr, data.length, mpq_explode(ptr, data.length, ptr + data.length, expected));
   };
   const { jpeg_huff_scan, jpeg_huff_write } = exports;
@@ -46,6 +58,7 @@ export function mpqNative(wasmBytes) {
     for (let q = 0; q + 18 <= tabs.length; q += 18 + (tabs[q + 16] | (tabs[q + 17] << 8))) ntab++;
     const ps = data.length, pt = ps + spec.length, po = align(pt + tabs.length);
     const ptr = buffer(po + 4 * cap);
+    if (ptr < 0) return undefined;
     const mem = new Uint8Array(memory.buffer);
     mem.set(data, ptr);
     mem.set(spec, ptr + ps);
@@ -57,6 +70,7 @@ export function mpqNative(wasmBytes) {
   const jpegWrite = (recs, codes, ac, ntab, cap) => {
     const pc = align(recs.length), pa = pc + codes.length, po = pa + ac.length;
     const ptr = buffer(po + cap);
+    if (ptr < 0) return undefined;
     const mem = new Uint8Array(memory.buffer);
     mem.set(recs, ptr);
     mem.set(codes, ptr + pc);
