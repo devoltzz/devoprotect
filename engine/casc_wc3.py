@@ -8,10 +8,44 @@ import threading
 import zlib
 
 
+def _battlenet_install_dirs(db=None):
+    if db is None:
+        db = os.path.join(os.environ.get('ProgramData') or r'C:\ProgramData', 'Battle.net', 'Agent', 'product.db')
+    try:
+        with open(db, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return []
+    import re
+    out = []
+    for m in re.finditer(rb'[A-Za-z]:[/\\]', data):
+        i = m.start()
+        if i < 1 or i + data[i - 1] > len(data):
+            continue
+        raw = data[i:i + data[i - 1]]
+        try:
+            path = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            continue
+        if any(ord(c) < 32 for c in path):
+            continue
+        path = os.path.normpath(path)
+        if path not in out:
+            out.append(path)
+    out.sort(key=lambda p: 'warcraft iii' not in p.lower())
+    return out
+
+
+def _has_game_data(folder):
+    return bool(folder) and (os.path.isdir(os.path.join(folder, 'Data', 'data'))
+                             or os.path.isfile(os.path.join(folder, 'doctor_game_data.json')))
+
+
 def _default_game_dir():
     folder = os.environ.get('WC3_GAME')
     if folder:
         return folder
+    found = []
     try:
         import winreg
         for key in (r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Warcraft III',
@@ -20,12 +54,23 @@ def _default_game_dir():
                 with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
                     value = winreg.QueryValueEx(k, 'InstallLocation')[0]
                 if value and os.path.isdir(value):
-                    return value
+                    found.append(value)
             except OSError:
                 pass
     except ImportError:
         pass
-    return r'C:\Program Files (x86)\Warcraft III'
+    for cand in _battlenet_install_dirs():
+        try:
+            with open(os.path.join(cand, '.build.info'), 'rb') as f:
+                if b'tpr/war3' in f.read() and cand not in found:
+                    found.append(cand)
+        except OSError:
+            pass
+    usual = [r'C:\Program Files (x86)\Warcraft III', r'C:\Program Files\Warcraft III']
+    for cand in found + usual:
+        if _has_game_data(cand):
+            return cand
+    return found[0] if found else usual[0]
 
 
 DEFAULT_GAME = _default_game_dir()
