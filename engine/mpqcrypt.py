@@ -41,7 +41,8 @@ def _through_js():
     to_js = j[1]
 
     def decrypt(data_bytes, hash_key):
-        return f(to_js(bytes(data_bytes)), hash_key & 0xFFFFFFFF).to_bytes()
+        r = f(to_js(bytes(data_bytes)), hash_key & 0xFFFFFFFF)
+        return None if r is None else r.to_bytes()
     return decrypt
 
 
@@ -89,7 +90,8 @@ def _cipher_through_js():
     to_js = j[1]
 
     def cipher(data_bytes, hash_key):
-        return f(to_js(bytes(data_bytes)), hash_key & 0xFFFFFFFF).to_bytes()
+        r = f(to_js(bytes(data_bytes)), hash_key & 0xFFFFFFFF)
+        return None if r is None else r.to_bytes()
     return cipher
 
 
@@ -152,8 +154,11 @@ def _keys_through_js():
         return None
 
     def key_candidates(enc0, enc1, d0):
+        r = f(enc0, enc1, d0)
+        if r is None:
+            return None
         v = array('I')
-        v.frombytes(f(enc0, enc1, d0).to_bytes())
+        v.frombytes(r.to_bytes())
         return list(zip(v[0::2], v[1::2]))
     return key_candidates
 
@@ -260,7 +265,10 @@ def load_explode():
 
     def explode(data_bytes, expected_len):
         data_bytes = bytes(data_bytes)
-        out = ctypes.create_string_buffer(max(expected_len, 1))
+        try:
+            out = ctypes.create_string_buffer(max(expected_len, 1))
+        except (MemoryError, OverflowError):
+            return None
         r = fx(data_bytes, len(data_bytes), out, expected_len)
         return None if r < 0 else out.raw[:r]
     return explode
