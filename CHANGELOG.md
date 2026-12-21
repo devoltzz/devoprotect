@@ -3,6 +3,15 @@
 What each version of DevoProtect brought, the newest first. The downloads are on the
 [Releases](https://github.com/devoltzz/devoprotect/releases) page.
 
+## 0.1.24 (2026-12-21)
+
+- In a Lua map, a custom object ID that the script uses as a Lua name, such as a table key written without quotes
+  (the `SPECTATOR_DATA` table of Silverpine Sprint Total Carnage), is now kept as it is. Shuffling the IDs used to
+  rename that ID in the object data and in `GetUnitTypeId`/`FourCC`, while the table key stayed the old text, so the
+  lookup returned nil and the map stopped in game. The ID stays, as it already did when the script writes it as text.
+
+I did not test this change in the game.
+
 ## 0.1.23 (2026-12-15)
 
 - The script obfuscator was rewritten in parts, and protected maps benefit from it. In JASS, only the helpers a script
